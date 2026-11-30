@@ -220,7 +220,9 @@ def main() -> None:
 
     sim = sim_utils.SimulationContext(sim_utils.SimulationCfg(dt=args.physics_dt, device=args.device))
     stage = omni.usd.get_context().get_stage()
-    build_forest(stage, forest)
+    t_build = time.perf_counter()
+    scene_stats = build_forest(stage, forest)
+    scene_stats["build_s"] = round(time.perf_counter() - t_build, 2)
     sim_utils.DistantLightCfg(intensity=2500.0, angle=0.5).func("/World/sun", sim_utils.DistantLightCfg(intensity=2500.0))
     sim.set_camera_view([sx - 3.0, sy - 3.0, sz + 2.5], [sx, sy, sz + 0.4])
 
@@ -241,7 +243,7 @@ def main() -> None:
     scan_ann.initialize(outputIntensity=True, outputTimestamp=True, outputEmitterId=True)
     scan_ann.attach([rp.path])
     lidar_in_body = relative_pose(stage, lidar_path, "/World/hb50/body")
-    print(f"[sensors_ros] forest {tag}: {len(forest.trees)} stems, spawn ({sx:.2f}, {sy:.2f}, {sz:.2f}); lidar {lidar_path}")
+    print(f"[sensors_ros] forest {tag}: {scene_stats}; spawn ({sx:.2f}, {sy:.2f}, {sz:.2f}); lidar {lidar_path}")
     print(f"[sensors_ros] lidar in body: t={np.round(lidar_in_body[0], 4)} q(wxyz)={np.round(lidar_in_body[1], 4)}")
 
     ros = None if args.no_ros else RosPublisher(lidar_in_body)
@@ -286,7 +288,9 @@ def main() -> None:
             if args.dump_scan and scans == 0:
                 args.out.mkdir(parents=True, exist_ok=True)
                 np.savez(args.out / f"scan_{tag}.npz", xyz=data["data"], intensity=data["intensity"],
-                         timestamp=ts, ring=data["emitterId"], sim_t=t)  # fmt: skip
+                         time=t_rel, ring=data["emitterId"], sim_t=t,
+                         body_pos_w=robot.data.root_pos_w[0].cpu().numpy(), body_quat_w=robot.data.root_quat_w[0].cpu().numpy(),
+                         lidar_in_body_t=lidar_in_body[0], lidar_in_body_q=lidar_in_body[1])  # fmt: skip
             scans += 1
             scan_pts.append(len(data["data"]))
             scan_spans.append(span)
@@ -300,6 +304,7 @@ def main() -> None:
     res = {
         "forest": tag,
         "stems": len(forest.trees),
+        "scene": scene_stats,
         "physics_dt": dt,
         "sim_seconds_measured": sim_s,
         "realtime_factor": sim_s / wall if wall else None,

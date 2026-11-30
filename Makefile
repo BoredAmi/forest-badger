@@ -1,7 +1,7 @@
 PY := PYTHONPATH=. python3
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD := 1
 
-.PHONY: test synthetic synthetic-noise world hb50-usd stand-test sensors sensors-bench rviz
+.PHONY: test synthetic synthetic-noise world hb50-usd stand-test sensors sensors-bench forest-usd rviz
 
 # --- ROS terminal (system Humble sourced, NOT the Isaac env) ---
 rviz:
@@ -19,6 +19,9 @@ stand-test:
 DURATION ?= 0
 sensors:
 	. hb_sim/ros_env.sh && PYTHONUNBUFFERED=1 python hb_sim/scripts/sensors_ros.py --gui --seconds $(DURATION) --density $(DENSITY)
+
+forest-usd:
+	PYTHONUNBUFFERED=1 python hb_sim/scripts/export_forest_usd.py --seed $(SEED) --density $(DENSITY)
 
 sensors-bench:
 	PYTHONUNBUFFERED=1 python hb_sim/scripts/sensors_ros.py --no-ros --seconds 20 --density $(DENSITY)

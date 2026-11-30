@@ -42,6 +42,11 @@ class ForestConfig:
     max_ellipticity: float = 0.15
     logs_per_ha: float = 40.0
     shrubs_per_ha: float = 300.0
+    # M1 additions. Each draws from its own RNG stream (seed, k), so stems/logs/shrubs for a seed
+    # are identical with or without them.
+    microrelief_amp: float = 0.04  # m, short-wavelength (1-3 m) ground bumps; stream k=3
+    max_roots_per_tree: int = 6  # surface roots (obstacles for the robot); stream k=1; 0 disables
+    bark_noise_std: float = 0.003  # m, radial bark roughness on stem meshes; stream k=2 (per tree)
 
 
 @dataclass
@@ -78,12 +83,24 @@ class Shrub:
 
 
 @dataclass
+class Root:
+    """Surface root: starts at the stem surface at ground level and runs radially outwards,
+    tapering to a tip, roughly 40 % exposed above the terrain."""
+
+    tree_id: int
+    azimuth_deg: float
+    length: float
+    diameter: float  # at the stem
+
+
+@dataclass
 class Forest:
     config: ForestConfig
     terrain: Terrain
     trees: list[Tree] = field(default_factory=list)
     logs: list[Log] = field(default_factory=list)
     shrubs: list[Shrub] = field(default_factory=list)
+    roots: list[Root] = field(default_factory=list)
 
     def save(self, out_dir: str | Path) -> None:
         out = Path(out_dir)
@@ -99,6 +116,7 @@ class Forest:
             "terrain": asdict(self.terrain),
             "logs": [asdict(lg) for lg in self.logs],
             "shrubs": [asdict(s) for s in self.shrubs],
+            "roots": [asdict(r) for r in self.roots],
         }
         (out / "scene.json").write_text(json.dumps(scene, indent=2))
 
@@ -116,6 +134,7 @@ class Forest:
             trees=trees,
             logs=[Log(**d) for d in scene["logs"]],
             shrubs=[Shrub(**d) for d in scene["shrubs"]],
+            roots=[Root(**d) for d in scene.get("roots", [])],
         )
 
 
@@ -169,6 +188,13 @@ def _height_from_dbh(rng: np.random.Generator, dbh: float) -> float:
 def generate_forest(cfg: ForestConfig) -> Forest:
     rng = np.random.default_rng(cfg.seed)
     terrain = Terrain.random(rng, cfg.slope_deg, cfg.slope_azimuth_deg, cfg.terrain_roughness)
+    if cfg.microrelief_amp > 0:
+        micro = Terrain.random(
+            np.random.default_rng([cfg.seed, 3]), 0.0, 0.0, cfg.microrelief_amp, n_waves=6, wavelength_range=(1.0, 3.0)
+        )
+        terrain.amps += micro.amps
+        terrain.freqs += micro.freqs
+        terrain.phases += micro.phases
     area_ha = cfg.size_x * cfg.size_y / 1e4
 
     n_target = int(round(cfg.density_per_ha * area_ha))
@@ -219,4 +245,20 @@ def generate_forest(cfg: ForestConfig) -> Forest:
         )
         for _ in range(int(round(cfg.shrubs_per_ha * area_ha)))
     ]
-    return Forest(config=cfg, terrain=terrain, trees=trees, logs=logs, shrubs=shrubs)
+
+    roots = []
+    if cfg.max_roots_per_tree > 0:
+        rr = np.random.default_rng([cfg.seed, 1])
+        for t in trees:
+            n = int(np.clip(round(3 + 8 * t.dbh), 3, cfg.max_roots_per_tree))
+            az0 = rr.uniform(0.0, 360.0)
+            for j in range(n):
+                roots.append(
+                    Root(
+                        tree_id=t.tree_id,
+                        azimuth_deg=float((az0 + j * 360.0 / n + rr.uniform(-15.0, 15.0)) % 360.0),
+                        length=float(rr.uniform(0.6, 1.4) * (1.0 + 2.0 * t.dbh)),
+                        diameter=float(rr.uniform(0.25, 0.4) * t.dbh),
+                    )
+                )
+    return Forest(config=cfg, terrain=terrain, trees=trees, logs=logs, shrubs=shrubs, roots=roots)

@@ -13,7 +13,7 @@ map → stem detection → DBH at 1.3 m → error against ground truth.
 | Milestone | State |
 | --- | --- |
 | M0 Isaac Sim + HB50 + LiDAR/IMU over ROS 2 | done (see M0 numbers below) |
-| M1 Procedural forest generator (`forestgen`) | ground truth done; first Isaac scene builder done (cylinder stems); taper/buttress, roots, foliage todo |
+| M1 Procedural forest generator (`forestgen`) | done (see M1 numbers below); canopy not modelled |
 | M2 Kinematic carrier + KISS-ICP / FAST-LIO2 | todo |
 | M3 Inventory library (`forest_inventory`) + evaluation | done on the scan proxy |
 | M4 Validation on real scans (DigiForests, FOR-instance, own D435 plot) | todo |
@@ -31,17 +31,20 @@ make world SEED=1 DENSITY=500   # one world: trees.csv, scene.json, cloud.npy
 
 ## Layout
 
-- `forestgen/`: seeded forest plots: terrain, stems (DBH, lean, ellipticity, taper, buttress), logs, shrubs.
-  Writes `trees.csv` (ground truth) and `scene.json`. `synthetic_scan.py` is a geometric scan proxy
-  for developing the inventory before the simulator is running. It is **not** a LiDAR model.
+- `forestgen/`: seeded forest plots: terrain with micro-relief, stems (DBH, lean, ellipticity, taper,
+  buttress, bark noise), surface roots, logs, porous shrubs. Writes `trees.csv` (ground truth) and
+  `scene.json`. `meshes.py` builds every object as a numpy triangle mesh; the stem mesh is tested to
+  reproduce `trees.csv` at 1.3 m within 1 mm. `synthetic_scan.py` is a geometric scan proxy for
+  developing the inventory without the simulator. It is **not** a LiDAR model.
 - `forest_inventory/`: ROS-free inventory. Grid-minimum DTM → 1.2–1.4 m slice → DBSCAN → RANSAC +
   geometric circle fit with quality gates (RMSE, inlier ratio, arc coverage). Runs the same way on
   simulated maps and real datasets.
 - `hb_sim/`: Isaac Sim / Isaac Lab side (runs in the Isaac conda env). `build_hb50_usd.sh` converts
   MAB's HB50 URDF to USD; `hb50_cfg.py` is the articulation config ported to Isaac Lab 2.3 with a
-  kinematically solved stand pose; `forest_scene.py` builds a forestgen plot into the stage;
-  `scripts/stand_test.py` checks that the robot stands; `scripts/sensors_ros.py` runs HB50 with a
-  Hesai XT32 RTX LiDAR and an IMU and publishes them to ROS 2.
+  kinematically solved stand pose; `forest_scene.py` turns forestgen meshes into USD with colliders
+  (terrain exact, stems/roots/logs convex hulls, shrubs visual only); `scripts/export_forest_usd.py`
+  writes a plot to `scene.usd`; `scripts/stand_test.py` checks that the robot stands;
+  `scripts/sensors_ros.py` runs HB50 with a Hesai XT32 RTX LiDAR and an IMU and publishes them to ROS 2.
 - `eval/`: scoring against ground truth. Hungarian matching with a 0.5 m / ½·DBH gate; precision,
   recall, F1, DBH RMSE / bias, position RMSE, recall by DBH class.
 
@@ -77,6 +80,19 @@ rendering the LiDAR every step, not by stem count. Two Isaac Sim 5.1 issues are 
 is reconstructed from azimuth, < 30 us error), and the RTX LiDAR clock advances only on rendered frames
 (so the sensor is rendered on every physics step).
 
+## M1 numbers (same setup, full M1 geometry)
+
+| plot | stems | roots | triangles | build | real-time factor (ROS on) | points / scan |
+| --- | --- | --- | --- | --- | --- | --- |
+| 300 /ha | 75 | 380 | 0.40 M | 0.7 s | 0.70 | 21.5 k |
+| 800 /ha | 200 | 1020 | 0.86 M | 1.8 s | 0.69 | 29.1 k |
+
+The same seed exports a byte-identical `scene.usd`. A single Isaac XT32 scan from the standing robot,
+transformed with the true pose: ground returns sit within 0.2–0.7 cm of the true terrain, and the
+inventory finds 4 of 7 stems within 8 m (DBH RMSE 1.5 cm) but only 1 of 94 beyond 8 m. At 0.47 m sensor
+height and 1 deg channel spacing, one channel at most crosses the 1.2–1.4 m slice beyond ~10 m, so a
+single scan is too sparse for DBH. Accumulating a map while moving (M2) is what makes the inventory work.
+
 ## Ground-truth conventions
 
 - DBH is measured 1.3 m above the stem base. For elliptical stems, DBH = a + b (mean diameter).
@@ -88,9 +104,9 @@ These are upper bounds that check the code is correct. They are not performance 
 
 | point noise | density /ha | P | R | DBH RMSE | DBH bias |
 | --- | --- | --- | --- | --- | --- |
-| 1 cm | 300 | 1.000 | 1.000 | 0.38 cm | +0.17 cm |
-| 1 cm | 600 | 0.998 | 1.000 | 0.44 cm | +0.18 cm |
-| 3 cm | 600 | 0.991 | 0.709 | 2.13 cm | +1.08 cm |
+| 1 cm | 300 | 0.987 | 1.000 | 0.42 cm | +0.20 cm |
+| 1 cm | 600 | 0.998 | 1.000 | 0.41 cm | +0.16 cm |
+| 3 cm | 600 | 0.985 | 0.709 | 1.75 cm | +0.85 cm |
 
 Clean geometry and perfect poses make the first two rows look excellent. The numbers that count
 come from M2 (real LIO drift) and M4 (real scans).
