@@ -1,0 +1,20 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# generated data — never commit point clouds or bags
+experiments/results/
+*.npy
+*.bag
+*.db3
+*.mcap
+*.las
+*.laz
+*.pcd
+*.ply
+
+# ROS 2 build output
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
