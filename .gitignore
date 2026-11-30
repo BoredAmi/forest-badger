@@ -18,3 +18,6 @@ experiments/results/
 ros2_ws/build/
 ros2_ws/install/
 ros2_ws/log/
+
+# generated robot assets (rebuild with hb_sim/build_hb50_usd.sh)
+hb_sim/assets/
