@@ -4,7 +4,7 @@ PY := env -u PYTHONPATH PYTHONPATH=. $(PYBIN)
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD := 1
 
 .PHONY: test synthetic synthetic-noise world hb50-usd stand-test sensors sensors-bench forest-usd rviz \
-        venv fast-lio m2-run m2-batch m2-summary pose-sensitivity
+        venv fast-lio m2-run m2-batch m2-policy m2-summary pose-sensitivity
 
 # --- ROS terminal (system Humble sourced, NOT the Isaac env) ---
 rviz:
@@ -42,6 +42,11 @@ m2-run:
 
 m2-batch:
 	bash mapping/run_m2_batch.sh
+
+# the same pipeline, but the HB50 walks the path with an RL policy (M5):
+#   make m2-policy SEED=1 DENSITY=300 POLICY=logs/rsl_rl/hb50_forest_turn/<run>/model_1499.pt
+m2-policy:
+	RUN_DIR=$(CURDIR)/experiments/results/m2/s$(SEED)_d$(DENSITY)_policy bash mapping/run_m2.sh $(SEED) $(DENSITY) --policy $(abspath $(POLICY))
 
 m2-summary:
 	$(PY) eval/summarize_m2.py

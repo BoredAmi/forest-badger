@@ -45,6 +45,15 @@ Findings so far:
   the fast-turn run (97° heading error). Without deskew it reached 3.8 % drift and −12° heading error, most
   of it accumulated during fast turns. Corrected-carrier runs and a no-gait ablation are in the batch.
 
+- **Full batch** (3 seeds × 300/800 stems/ha, plus the no-gait run; tables in the README):
+  - FAST-LIO2: ATE 3.1–3.8 cm and end heading ≤ 0.06° in 5 of 6 plots. On s2_d800 it degraded to 42 cm ATE
+    and −0.63° heading (cause not yet investigated).
+  - KISS-ICP with deskew diverged in all 6 gaited runs. Without deskew: 0.2–0.6 m ATE in 4 of 6, diverged in 2.
+  - **Gait ablation** (`s1_d300_gait0`): with the oscillation off, KISS-ICP with deskew gives 5.9 cm ATE and
+    −0.21° heading. The gait breaks its constant-velocity deskew.
+  - KISS-ICP voxel size: on s1_d300, 0.25 m instead of 0.5 m takes the no-deskew variant from 64 to 12 cm
+    ATE (−0.06° heading); deskew still fails (3 m ATE). Not run on the other plots yet.
+
 ## M3: inventory on maps
 
 - **Stem verification:** points must exist at 2–3 m height around each breast-height circle. This removed
@@ -74,6 +83,13 @@ Findings so far:
       their distance from the start (0.1° at 25 m is 4.4 cm), and differently for each lane. FAST-LIO2's
       0.01–0.06° end heading error is inside the budget; KISS-ICP's 0.1–1.6° is not.
 
+- **Batch inventory:** FAST-LIO2 maps give recall 0.95–0.97 and DBH RMSE 1.4–1.9 cm on the 5 plots where
+  its heading stayed within 0.06°, and 0 on s2_d800 (0.63°). KISS-ICP maps give ≤ 0.04 recall, except the
+  no-gait run with deskew (0.49 at 0.21°). Every map above 0.9 recall came from a run within 0.06° heading
+  (`docs/figures/heading_vs_recall.png`).
+- **DBH bias on ground-truth-pose maps:** +0.64 to +0.76 cm with the gait, +0.34 cm without. Likely the
+  single-pose-per-render-slice artefact smearing stems as the body rocks; not yet confirmed.
+
 ## M4: real data
 
 - **LAUT** (Zenodo 3698956, CC BY 4.0) is the chosen dataset: 20 plots, about 2,500 trees with field DBH,
@@ -93,4 +109,75 @@ Findings so far:
 - **Turning in place does not work**, in Isaac either: yaw error 0.45 rad/s. Isaac Lab's feet-air-time reward
   pays only when the commanded linear speed is > 0.1 m/s, so pure yaw commands teach the policy to stand.
   Next training round: count yaw commands in that gate.
-- **Forest-terrain training:** 1500 iterations, running alongside the M2 batch.
+- **Forest-terrain training:** 1500 iterations, started alongside the M2 batch. Pausing it with SIGSTOP to
+  give the GPU to a recording froze it on resume (Isaac does not survive being stopped); it was killed at
+  iteration 624 and resumed from `model_600.pt` on its own GPU.
+
+## Session of 2026-12-01 (daytime): M5 continued
+
+- **Forest-terrain policy** (`logs/rsl_rl/hb50_forest/2026-12-01_10-58-08/model_1499.pt`, resumed from 600):
+  terrain curriculum level 3.5 → 6.0, episode length 958/1000, falls in 10 % of episodes.
+  - Checked that the height scan is not saturated: in Isaac Lab 2.3.2 the scanner's `pos_w` looked like it
+    included the 20 m mounting offset, which would clip every reading to 1.0. Measured in the env: readings are
+    body height − 0.5 (about −0.18 on flat ground), so the policy does see terrain.
+  - **MuJoCo sim2sim** (the script now supports height-scan policies on flat ground): walks at 0.6–1.0 m/s,
+    backwards and diagonally, with and without joint friction. **It stands still for forward commands
+    ≤ 0.4 m/s and falls at 0.5 m/s** while starting to step. Likely cause: the forest config keeps Go2's
+    rough-terrain stepping reward (`feet_air_time` 0.01, against 0.25 on flat), so low-speed commands are met by
+    standing. Not retrained yet.
+- **Turn in place, attempt 1** (stepping reward ungated for yaw commands): no effect. MuJoCo turn rate
+  0.06 rad/s for a 0.5 rad/s command; Isaac yaw error 0.42 rad/s (0.45 before).
+  Cause: Isaac Lab samples v_x, v_y uniformly in ±1 m/s, so only ~0.8 % of commands are near-zero linear
+  speed, and heading control (on for every env) decays the yaw command. Pure turns are almost never trained.
+- **Turn in place, attempt 2** (`hb_locomotion/commands.py`: 15 % of commands are pure turns at 0.3–1.0 rad/s,
+  held constant), 300 iterations: in MuJoCo it turns at 0.3 rad/s (0.32 measured) and partly at −0.5 rad/s
+  (−0.29), but still stands for ±0.5–1.0 rad/s. Forward tracking 0.1–1.0 m/s is good, no falls, and unlike the
+  forest policy it walks at 0.1–0.3 m/s. The yaw-tracking reward (exp(−e²/0.25)) gives almost nothing to a
+  standing robot under a 1 rad/s command, so fast turns are hard to discover. Training continued to 1000
+  iterations.
+- **Turn in place, 1,000 iterations** (`logs/rsl_rl/hb50_flat_turn/2026-12-01_12-10-20/model_998.pt`): Isaac falls
+  4.4 %, yaw error 0.38 rad/s. MuJoCo: left turns 0.3/0.5/0.7/1.0 rad/s → 0.29/0.49/0.69/0.98; right turns
+  −0.3/−0.5/−1.0 → 0.0/−0.22/−0.84 (asymmetric, not yet understood); walking 0.6 m/s with ±0.3–0.5 rad/s
+  tracked; 0.1 m/s forward now stands (it walked at 300 iterations). No falls in any MuJoCo test.
+- **Forest + turn in place** (`logs/rsl_rl/hb50_forest_turn/2026-12-01_12-22-50/model_1499.pt`; turn commands,
+  stepping reward 0.01 → 0.1, 1,500 iterations from scratch): Isaac terrain level 5.97, falls 10 %, episode
+  length 965 (same as the first forest policy). MuJoCo, no falls in any of 25 tests:
+  - forward 0.1/0.2/0.3/0.4/0.5/0.6/1.0 m/s → 0.00/0.09/0.23/0.36/0.48/0.60/1.03 (the first forest policy
+    stood up to 0.4 and fell at 0.5);
+  - turn in place +0.3/+0.5/+1.0 → 0.05/0.28/0.71 rad/s, −0.3/−0.5/−1.0 → −0.15/−0.31/−0.88;
+  - 0.6 m/s with +0.3 / −0.5 rad/s → 0.31 / −0.50 tracked; about −0.06 m/s sideways drift throughout.
+  - Next: drive the M2/M3 pipeline with this policy (real gait motion instead of the kinematic carrier).
+
+## M2 driven by the RL policy (real gait motion)
+
+`sensors_ros.py --policy <ckpt>` (`make m2-policy`): the HB50 walks the coverage path with the forest + turn
+policy (physics 5 ms, policy 50 Hz, height scan from Isaac Lab's RayCaster on an invisible copy of terrain +
+roots + logs), commanded by a pure-pursuit follower (`hb_sim/follower.py`). The IMU is the Isaac IMU sensor
+(200 Hz) with the same BMI088-class noise; ground truth is the simulated body pose. Real-time factor 0.35.
+
+- **Attempt 1** (`experiments/results/m2/s1_d300_policy_stalled`): stalled after 166 m of 285 m. U-turns were
+  made by turning in place; on a 10° slope the policy stopped rotating half-way (yaw stuck at ~85° under a
+  0.8 rad/s command) until the 30 s no-progress abort. Over the 162 m it did walk:
+  - FAST-LIO2: ATE 4.1 cm, RPE 0.39 %, end drift 0.34 %, end heading −0.16°; map recall 0.82, DBH RMSE 1.85 cm,
+    position RMSE 12 cm (44 stems);
+  - KISS-ICP without deskew: ATE 9 cm, heading −0.10°; with deskew: 1.7 m, +10°;
+  - ground-truth-pose map: recall 0.95, DBH RMSE 0.52 cm, bias +0.33 cm (carrier runs: about +0.75 cm with a
+    10 ms render step; this run renders every 5 ms, which supports the render-artefact explanation).
+- **Fix 1:** U-turns as tight walking turns (0.3 m/s, 0.8 rad/s → about 0.2 m/s, 0.75 rad/s in sim2sim).
+- **Attempt 2** (`..._policy_fell`): fell after 120 m. During a U-turn 0.6 m from a 45 cm stem it stepped onto a
+  14 cm surface root and pitched over (55°). Training obstacles were at most 12 cm. Over 116 m: FAST-LIO2
+  ATE 4.2 cm, end heading +0.31°, map recall 0.90, DBH RMSE 1.39 cm (42 stems); KISS-ICP with deskew ATE 10 cm,
+  −2.2°; without deskew diverged (−60°); ground-truth map recall 0.95, DBH RMSE 0.31 cm.
+- **Fix 2:** for policy runs the planner keeps 0.9 m from stems (0.55 m for the carrier) and charges root
+  crossings 10 per cell (3 before). Path 312 m instead of 285 m.
+- **Attempt 3** (`s1_d300_policy`): **completed the 312 m path** (progress 312.0 m, no fall, no stall; 645 s
+  simulated, real-time factor 0.36, 6,438 scans).
+  - FAST-LIO2: ATE 3.6 cm, RPE@10 m 0.30 %, end drift 0.22 %, end heading −0.25°. Map (all 75 stems): recall
+    0.84, precision 1.00, DBH RMSE 1.99 cm, bias +1.38 cm, position RMSE 16 cm; recall > 30 cm stems 0.68.
+  - KISS-ICP: deskew ATE 14.2 m, no deskew 3.7 m, both +21° heading; maps recall 0 / 0.01.
+  - Ground-truth-pose map: recall 0.95, DBH RMSE 0.54 cm, bias +0.40 cm (carrier s1_d300: 0.96 / 0.95 / +0.74).
+  - Carrier s1_d300 for comparison: FAST-LIO2 ATE 3.6 cm, −0.01°, recall 0.93, DBH 1.65 cm, position 6.2 cm.
+  - Reading: same ATE, 25× heading error, recall −9 points. Real gait hurts heading, not position.
+  - Open: FAST-LIO2 IMU covariances were tuned for a 400 Hz IMU, the policy runs publish 200 Hz; KISS-ICP
+    divergence location not yet looked at; only one plot.
+

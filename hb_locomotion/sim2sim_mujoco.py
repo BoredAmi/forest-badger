@@ -9,7 +9,8 @@ Runs in the project venv (mujoco, CPU torch). Replicates the Isaac Lab velocity 
   low level:        PD torque kp=80, kd=3, clipped to +-24 Nm (the Isaac actuator), MuJoCo step 2 ms
 MAB's MJCF also models joint friction (0.48 Nm) and damping (0.1) that the Isaac config does not; each
 command is run with the MJCF as shipped and with those two removed, to separate friction from engine effects.
-Only flat-ground (no height scan) policies are supported.
+Rough-terrain policies with a height scan (Isaac Lab: sensor height - hit height - 0.5, clipped to +-1) are
+supported on MuJoCo's flat ground plane: every ray reads body height - 0.5.
 """
 
 from __future__ import annotations
@@ -25,25 +26,12 @@ import torch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from hb_locomotion.actor import load_actor  # noqa: E402
 from hb_sim.hb50_pose import STAND_JOINT_POS  # noqa: E402
 
 ISAAC_JOINTS = ["fl_j0", "fr_j0", "rl_j0", "rr_j0", "fl_j1", "fr_j1", "rl_j1", "rr_j1", "fl_j2", "fr_j2", "rl_j2", "rr_j2"]
 KP, KD, TAU_MAX, ACTION_SCALE = 80.0, 3.0, 24.0, 0.25
 POLICY_DT, SIM_DT = 0.02, 0.002
-
-
-def load_actor(path: Path) -> torch.nn.Module:
-    sd = torch.load(path, map_location="cpu", weights_only=False)["model_state_dict"]
-    layers, i = [], 0
-    while f"actor.{i}.weight" in sd:
-        w, b = sd[f"actor.{i}.weight"], sd[f"actor.{i}.bias"]
-        lin = torch.nn.Linear(w.shape[1], w.shape[0])
-        lin.weight.data, lin.bias.data = w, b
-        layers.append(lin)
-        if f"actor.{i + 2}.weight" in sd:
-            layers.append(torch.nn.ELU())
-        i += 2
-    return torch.nn.Sequential(*layers).eval()
 
 
 def quat_rotate_inverse(q_wxyz: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -71,6 +59,7 @@ def run(actor, xml: Path, command, seconds: float, joint_friction: bool) -> dict
     mujoco.mj_forward(model, data)
 
     last_action = np.zeros(12)
+    n_scan = actor[0].in_features - 48  # height-scan rays (0 for flat-ground policies)
     cmd = np.asarray(command, float)
     n_policy, sub = int(seconds / POLICY_DT), int(round(POLICY_DT / SIM_DT))
     vel_log, fell = [], False
@@ -79,7 +68,8 @@ def run(actor, xml: Path, command, seconds: float, joint_friction: bool) -> dict
         lin_b = quat_rotate_inverse(q, data.qvel[0:3])  # free-joint linear velocity is in the world frame
         ang_b = data.qvel[3:6]  # free-joint angular velocity is in the body frame
         grav_b = quat_rotate_inverse(q, np.array([0.0, 0.0, -1.0]))
-        obs = np.concatenate([lin_b, ang_b, grav_b, cmd, data.qpos[qadr] - default, data.qvel[vadr], last_action])
+        obs = np.concatenate([lin_b, ang_b, grav_b, cmd, data.qpos[qadr] - default, data.qvel[vadr], last_action,
+                              np.full(n_scan, np.clip(data.qpos[2] - 0.5, -1.0, 1.0))])  # fmt: skip
         with torch.no_grad():
             action = actor(torch.as_tensor(obs, dtype=torch.float32)).numpy()
         target = default + ACTION_SCALE * action

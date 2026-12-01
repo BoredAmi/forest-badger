@@ -27,7 +27,7 @@ simplified, which way it biases the results, and what would close the gap.
 
 | Simplification | Effect | Closing the gap |
 | --- | --- | --- |
-| Kinematic carrier (M2): the body follows a planned path with gait-like oscillation (±1.5° roll, ±1° pitch, 1.2 cm bounce at 1.8 Hz); no slips, foot impacts or stumbles. | Separates odometry error from locomotion error. Real gait impacts are sharper (IMU spikes). | M5: drive the same pipeline with a trained locomotion policy. |
+| Kinematic carrier (M2): the body follows a planned path with gait-like oscillation (±1.5° roll, ±1° pitch, 1.2 cm bounce at 1.8 Hz); no slips, foot impacts or stumbles. | Separates odometry error from locomotion error. Real gait impacts are sharper (IMU spikes). | M5: done for s1_d300 (`make m2-policy`): with real gait motion FAST-LIO2 ATE is unchanged (3.6 cm) but end heading error rises from 0.01° to 0.25° and FAST-LIO2-map recall falls from 0.93 to 0.84. Other plots still carrier-only. |
 | The robot body does not occlude the LiDAR. The sensor sits 0.15 m above the body and the XT32's lowest beam is at −16°. | None for this mount. | Check against a real mount (some mounts tilt the sensor to see the canopy). |
 
 ## Odometry evaluation

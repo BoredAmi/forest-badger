@@ -4,6 +4,8 @@
     python hb_sim/scripts/sensors_ros.py --seconds 30              # headless, 50x50 m plot, 200 stems/ha
     python hb_sim/scripts/sensors_ros.py --density 500 --gui       # denser plot, with viewer
     python hb_sim/scripts/sensors_ros.py --no-ros --seconds 20     # speed benchmark only
+    python hb_sim/scripts/sensors_ros.py --carrier ...             # M2: kinematic gaited carrier on a coverage path
+    python hb_sim/scripts/sensors_ros.py --policy model.pt ...     # M5: the HB50 walks the same path with an RL policy
 
 Topics (sim time on /clock; set use_sim_time:=true on ROS nodes):
     /points              sensor_msgs/PointCloud2  10 Hz, frame "lidar"; fields x y z intensity time ring
@@ -41,8 +43,9 @@ parser.add_argument("--density", type=float, default=200.0, help="stems/ha when 
 parser.add_argument("--size", type=float, default=50.0)
 parser.add_argument("--seconds", type=float, default=None,
                     help="sim seconds to run (0 = until the window is closed); default 30, or the full path with --carrier")  # fmt: skip
-parser.add_argument("--physics-dt", type=float, default=0.01,
-                    help="physics step = LiDAR render step; 0.01 s runs at ~0.86x real time on an RTX 3060, 0.005 s at ~0.44x")  # fmt: skip
+parser.add_argument("--physics-dt", type=float, default=None,
+                    help="physics step = LiDAR render step; default 0.01 s (~0.86x real time on an RTX 3060), "
+                         "0.005 s with --policy (the policy's training step; ~0.44x)")  # fmt: skip
 parser.add_argument("--lidar-height", type=float, default=0.15, help="LiDAR origin above the body frame [m]")
 parser.add_argument("--no-ros", action="store_true", help="don't publish; benchmark only")
 parser.add_argument("--gui", action="store_true")
@@ -60,8 +63,16 @@ parser.add_argument("--no-imu-noise", action="store_true")
 parser.add_argument("--stamp-offset", type=float, default=1000.0,
                     help="added to sim time in every ROS stamp and ground-truth file; FAST-LIO2 aborts on the "
                          "negative scan-start stamp a clock starting at 0 produces")  # fmt: skip
+# M5: a locomotion policy walks the coverage path (pure pursuit -> velocity commands); IMU from the Isaac IMU sensor
+parser.add_argument("--policy", type=Path, help="rsl_rl checkpoint of an HB50 velocity policy (forest task, height scan)")
+parser.add_argument("--policy-speed", type=float, default=0.5, help="cruise forward command [m/s]")
+parser.add_argument("--max-seconds", type=float, default=1500.0, help="abort a policy run after this much sim time")
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
+if args.physics_dt is None:
+    args.physics_dt = 0.005 if args.policy else 0.01
+if args.policy:
+    args.carrier = False  # the policy walks the coverage path itself (mapping/run_m2.sh always passes --carrier)
 args.headless = not args.gui
 args.enable_cameras = True  # RTX sensors need the renderer
 app = AppLauncher(args).app
@@ -84,12 +95,17 @@ app.update()
 
 import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.assets import Articulation  # noqa: E402
-from isaaclab.sensors import Imu, ImuCfg  # noqa: E402
+from isaaclab.sensors import Imu, ImuCfg, RayCaster, RayCasterCfg, patterns  # noqa: E402
 
 from forestgen import Forest, ForestConfig, generate_forest  # noqa: E402
 from hb_sim.forest_scene import build_forest, free_spawn_xy  # noqa: E402
 from hb_sim.carrier import GaitConfig, ImuNoise, PathConfig, build_trajectory, plan_path  # noqa: E402
 from hb_sim.hb50_cfg import HB50_CFG, STAND_HEIGHT  # noqa: E402
+from hb_sim.follower import FollowerConfig, PathFollower  # noqa: E402
+from forestgen.meshes import forest_meshes  # noqa: E402
+
+POLICY_DT = 0.02  # Isaac Lab velocity tasks: sim dt 0.005 s, decimation 4
+ACTION_SCALE = 0.25
 
 
 # ------------------------------------------------------------------------------------------------
@@ -250,6 +266,18 @@ def main() -> None:
         print(f"[sensors_ros] carrier: {args.pattern} path {traj.length_m:.1f} m, {traj.t[-1]:.1f} s at {args.speed} m/s "
               f"(planned in {time.perf_counter() - t_plan:.1f} s); FAST-LIO IMU cov {noise.fast_lio_cov(traj.rate)}")  # fmt: skip
         sx, sy = float(traj.pos[0, 0]), float(traj.pos[0, 1])
+    elif args.policy:
+        # A walking robot needs more room than the carrier: thick roots (12-15 cm) crowd around big stems, and the
+        # policy saw obstacles only up to 12 cm in training. The first full policy run fell on a 14 cm root
+        # 0.6 m from a 45 cm stem during a U-turn, so stems get 0.9 m clearance and root crossings cost more.
+        path_xy = plan_path(forest, PathConfig(pattern=args.pattern, lane_spacing=args.lane_spacing,
+                                               stem_clearance=0.9, root_soft_m=0.5, root_cost=10.0))  # fmt: skip
+        follower = PathFollower(path_xy, FollowerConfig(speed=args.policy_speed))
+        noise = ImuNoise(seed=args.seed)
+        sx, sy = map(float, path_xy[0])
+        d = path_xy[np.argmax(np.linalg.norm(path_xy - path_xy[0], axis=1) > 0.5)] - path_xy[0]
+        yaw0 = math.atan2(d[1], d[0])
+        print(f"[sensors_ros] policy: {args.policy}; {args.pattern} path {follower.length:.1f} m, cruise {args.policy_speed} m/s")
     else:
         sx, sy = free_spawn_xy(forest)
     sz = float(forest.terrain.height(sx, sy))
@@ -271,10 +299,37 @@ def main() -> None:
             collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=False),
         )
         cfg.init_state = cfg.init_state.replace(pos=tuple(map(float, traj.pos[0])), rot=tuple(map(float, traj.quat_wxyz[0])))
+    elif args.policy:
+        cfg.init_state = cfg.init_state.replace(pos=(sx, sy, sz + STAND_HEIGHT + 0.03),
+                                                rot=(math.cos(yaw0 / 2), 0.0, 0.0, math.sin(yaw0 / 2)))  # fmt: skip
     else:
         cfg.init_state = cfg.init_state.replace(pos=(sx, sy, sz + STAND_HEIGHT + 0.03))
     robot = Articulation(cfg)
     imu = Imu(ImuCfg(prim_path="/World/hb50/body", gravity_bias=(0.0, 0.0, 9.81)))
+    scanner = None
+    if args.policy:
+        # Height scan exactly as in training (Isaac Lab RayCaster, 1.6 x 1.0 m grid at 0.1 m, yaw-aligned, from
+        # 20 m above the body). The ray caster takes one static mesh, so terrain + roots + logs are merged into
+        # an invisible copy. Stems are left out: the path keeps 0.55 m from them, and a 20 m wall in the scan
+        # would be outside anything seen in training (boxes up to 12 cm).
+        geo = forest_meshes(forest)
+        parts = [geo["terrain"], *geo["roots"], *geo["logs"]]
+        verts, faces, off = [], [], 0
+        for v, f in parts:
+            verts.append(v)
+            faces.append(f + off)
+            off += len(v)
+        from hb_sim.forest_scene import _mesh_prim
+
+        hs_mesh = _mesh_prim(stage, "/World/heightscan", np.vstack(verts), np.vstack(faces), (0.5, 0.5, 0.5), None)
+        hs_mesh.MakeInvisible()
+        scanner = RayCaster(RayCasterCfg(
+            prim_path="/World/hb50/body", offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 20.0)), ray_alignment="yaw",
+            pattern_cfg=patterns.GridPatternCfg(resolution=0.1, size=[1.6, 1.0]), mesh_prim_paths=["/World/heightscan"],
+        ))  # fmt: skip
+        from hb_locomotion.actor import load_actor
+
+        actor = load_actor(args.policy).to(args.device)
 
     # In carrier mode the LiDAR hangs off a plain Xform posed exactly on the trajectory each step. Riding on
     # the articulation instead showed a ~0.45 deg pitch error (joint-drive reactions on the free-floating
@@ -316,6 +371,19 @@ def main() -> None:
         n_steps = int((traj.t[-1] if not args.seconds else min(args.seconds, traj.t[-1])) / dt)
         dev = robot.device
         gt_t, gt_pos, gt_quat, track_err = [], [], [], []
+    elif args.policy:
+        n_steps = int((args.seconds or args.max_seconds) / dt)
+        dev = robot.device
+        gt_t, gt_pos, gt_quat = [], [], []
+        decim = int(round(POLICY_DT / dt))
+        imu_rate = 1.0 / dt
+        ng, na = noise.apply(np.zeros((n_steps + 1, 3)), np.zeros((n_steps + 1, 3)), imu_rate)
+        if args.no_imu_noise:
+            ng, na = 0 * ng, 0 * na
+        default_q = robot.data.default_joint_pos.clone()
+        last_action = torch.zeros(1, robot.num_joints, device=dev)
+        settle_s, fell, stuck = 2.0, False, False
+        progress_t, progress_s, done_t, cmd_log = 0.0, 0.0, None, []
     else:
         seconds = 30.0 if args.seconds is None else args.seconds
         n_steps = int(seconds / dt) if seconds > 0 else None
@@ -329,6 +397,32 @@ def main() -> None:
             i = traj.index(k * dt)
             robot.write_root_link_pose_to_sim(torch.tensor([[*traj.pos[i], *traj.quat_wxyz[i]]], dtype=torch.float32, device=dev))
             robot.write_root_link_velocity_to_sim(torch.tensor([[*traj.vel_w[i], *traj.angvel_w[i]]], dtype=torch.float32, device=dev))
+        if args.policy and k % decim == 0:
+            rd = robot.data
+            t_now = k * dt
+            if t_now < settle_s:
+                cmd = (0.0, 0.0, 0.0)
+            else:
+                cmd = follower.command(rd.root_pos_w[0, :2].cpu().numpy(), float(rd.heading_w[0]))
+                if follower.done and done_t is None:
+                    done_t = t_now
+                if follower.s > progress_s + 0.5:
+                    progress_t, progress_s = t_now, follower.s
+                elif t_now - max(progress_t, settle_s) > 30.0:
+                    stuck = True
+            cmd_log.append([t_now, *cmd])
+            scanner.update(dt, force_recompute=True)
+            sd = scanner.data
+            hscan = (sd.pos_w[:, 2:3] - sd.ray_hits_w[..., 2] - 0.5).nan_to_num(-1.0).clip(-1.0, 1.0)
+            obs = torch.cat([rd.root_lin_vel_b, rd.root_ang_vel_b, rd.projected_gravity_b,
+                             torch.tensor([cmd], dtype=torch.float32, device=dev),
+                             rd.joint_pos - rd.default_joint_pos, rd.joint_vel - rd.default_joint_vel, last_action, hscan], dim=1)  # fmt: skip
+            with torch.no_grad():
+                last_action = actor(obs)
+            target = default_q + ACTION_SCALE * last_action
+            ground = float(forest.terrain.height(*rd.root_pos_w[0, :2].tolist()))
+            if float(rd.root_pos_w[0, 2]) - ground < 0.15 or float(rd.projected_gravity_b[0, 2]) > -0.5:
+                fell = True
         robot.set_joint_position_target(target)
         robot.write_data_to_sim()
         sim.step(render=True)
@@ -337,6 +431,13 @@ def main() -> None:
             imu.update(dt, force_recompute=True)
         k += 1
         t = k * dt
+        if args.policy:
+            rd = robot.data
+            gt_t.append(t)
+            gt_pos.append(rd.root_pos_w[0].cpu().numpy())
+            gt_quat.append(rd.root_quat_w[0].cpu().numpy())
+            if fell or stuck or (done_t is not None and t - done_t > 1.0):
+                n_steps = k  # ends the loop after this step's outputs
         if k == warmup:
             t_wall0, k0 = time.perf_counter(), k
         if traj is not None:
@@ -349,7 +450,10 @@ def main() -> None:
 
         if ros:
             ros.clock(t)
-            if traj is None:
+            if args.policy:
+                d = imu.data
+                ros.imu(t, None, d.ang_vel_b[0].cpu().numpy() + ng[k], d.lin_acc_b[0].cpu().numpy() + na[k])
+            elif traj is None:
                 d = imu.data
                 ros.imu(t, d.quat_w[0].tolist(), d.ang_vel_b[0].tolist(), d.lin_acc_b[0].tolist())
             else:
@@ -408,8 +512,9 @@ def main() -> None:
         "body_height_end_m": float(robot.data.root_pos_w[0, 2]) - sz,
     }
     args.out.mkdir(parents=True, exist_ok=True)
-    if traj is not None:
-        # ground truth = carrier pose at every physics step, i.e. what the LiDAR was rendered from (TUM: t x y z qx qy qz qw)
+    if traj is not None or args.policy:
+        # ground truth = carrier / robot body pose at every physics step, i.e. what the LiDAR was rendered from
+        # (TUM: t x y z qx qy qz qw)
         P, Q = np.array(gt_pos), np.array(gt_quat)[:, [1, 2, 3, 0]]
         gt_t = np.array(gt_t) + args.stamp_offset  # same time base as the ROS stamps
         np.savetxt(args.out / "gt_body.tum", np.column_stack([gt_t, P, Q]), fmt="%.6f")
@@ -417,6 +522,19 @@ def main() -> None:
 
         P_l = P + Rot.from_quat(Q).apply(lidar_in_body[0])
         np.savetxt(args.out / "gt_lidar.tum", np.column_stack([gt_t, P_l, Q]), fmt="%.6f")
+    if args.policy:
+        gt_xy = np.array(gt_pos)[:, :2]
+        travelled = float(np.sum(np.linalg.norm(np.diff(gt_xy, axis=0), axis=1)))
+        np.savetxt(args.out / "commands.txt", np.array(cmd_log), fmt="%.4f", header="t vx vy wz")
+        res.update(
+            policy=str(args.policy), policy_speed=args.policy_speed, path_planned_m=follower.length,
+            path_progress_m=follower.s, path_completed=bool(follower.done), fell=fell, stuck=stuck,
+            travelled_m=travelled, duration_s=float(gt_t[-1] - args.stamp_offset),
+            imu_rate_hz=imu_rate, fast_lio_imu_cov=noise.fast_lio_cov(imu_rate),
+            imu_noise=None if args.no_imu_noise else {k_: v for k_, v in vars(noise).items() if k_ != "rng"},
+            lidar_in_body_t=lidar_in_body[0].tolist(), stamp_offset_s=args.stamp_offset,
+        )  # fmt: skip
+    if traj is not None:
         res.update(
             carrier_path_m=traj.length_m,
             carrier_duration_s=float(traj.t[-1]),

@@ -130,6 +130,30 @@ def m2(summary: Path, outdir: Path) -> None:
     fig.tight_layout(rect=(0, 0, 1, 0.93))
     fig.savefig(outdir / "m3_inventory.png", dpi=160)
     print(f"[figures] {outdir / 'm3_inventory.png'}")
+    heading_vs_recall(summary, outdir)
+
+
+def heading_vs_recall(summary: Path, outdir: Path) -> None:
+    """End heading error of each odometry run against stem recall of the map built from its poses (all runs)."""
+    rows = json.loads(summary.read_text())
+    methods = [("fast_lio", "FAST-LIO2", "o"), ("kiss_icp_nodeskew", "KISS-ICP (no deskew)", "s"), ("kiss_icp", "KISS-ICP (deskew)", "^")]
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    ax.axvline(0.1, color=INK2, linewidth=1, linestyle=(0, (4, 3)), zorder=1)
+    ax.text(0.105, 0.78, "0.1° RMS heading error\nhalves recall\n(pose-sensitivity study)", color=INK2, fontsize=9, va="center")
+    for i, (m, label, marker) in enumerate(methods):
+        pts = [(max(abs(r[m]["end_yaw_err_deg"]), 3e-3), r[f"inv_{m}"]["reachable"]["recall"])
+               for r in rows if r.get(m) and r.get(f"inv_{m}") and r["run"] != "pilot"]  # fmt: skip
+        x, y = np.array(pts).T
+        ax.scatter(x, y, s=60, marker=marker, color=SERIES[i], edgecolor=SURFACE, linewidth=1.5, zorder=3, label=label)
+    ax.set_xscale("log")
+    ax.set_xlabel("|end heading error| of the odometry run (deg, log scale)")
+    ax.set_ylabel("stem recall on its map (<= 8 m of path)")
+    ax.set_ylim(-0.03, 1.03)
+    ax.legend(frameon=False, fontsize=9, loc="upper right")
+    ax.set_title("Only runs that keep heading within about 0.1° give usable maps", loc="left")
+    fig.tight_layout()
+    fig.savefig(outdir / "heading_vs_recall.png", dpi=160)
+    print(f"[figures] {outdir / 'heading_vs_recall.png'}")
 
 
 if __name__ == "__main__":

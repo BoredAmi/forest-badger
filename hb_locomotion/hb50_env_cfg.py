@@ -10,6 +10,7 @@ from isaaclab.utils import configclass
 import isaaclab.terrains as terrain_gen
 from isaaclab_tasks.manager_based.locomotion.velocity.velocity_env_cfg import LocomotionVelocityRoughEnvCfg
 
+from hb_locomotion.commands import with_turn_in_place
 from hb_locomotion.rewards import feet_air_time_incl_yaw
 from hb_sim.hb50_cfg import HB50_CFG
 
@@ -92,20 +93,27 @@ class HB50FlatEnvCfg(HB50ForestEnvCfg):
 
 @configclass
 class HB50FlatTurnEnvCfg(HB50FlatEnvCfg):
-    """Flat task with the stepping reward also active for pure turn commands (fixes turn-in-place)."""
+    """Flat task with 15 % pure turn commands and the stepping reward active for them (turn in place)."""
 
     def __post_init__(self):
         super().__post_init__()
         self.rewards.feet_air_time.func = feet_air_time_incl_yaw
+        self.commands.base_velocity = with_turn_in_place(self.commands.base_velocity)
 
 
 @configclass
 class HB50ForestTurnEnvCfg(HB50ForestEnvCfg):
-    """Forest task with the stepping reward also active for pure turn commands (fixes turn-in-place)."""
+    """Forest task with 15 % pure turn commands and the stepping reward active for them (turn in place).
+
+    The stepping reward is raised from Go2's rough-terrain 0.01 to 0.1: at 0.01 the forest policy met commands
+    <= 0.4 m/s by standing still and fell when starting to step at 0.5 m/s (MuJoCo sim2sim).
+    """
 
     def __post_init__(self):
         super().__post_init__()
         self.rewards.feet_air_time.func = feet_air_time_incl_yaw
+        self.rewards.feet_air_time.weight = 0.1
+        self.commands.base_velocity = with_turn_in_place(self.commands.base_velocity)
 
 
 @configclass
