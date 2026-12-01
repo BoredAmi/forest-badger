@@ -1,7 +1,10 @@
-PY := PYTHONPATH=. python3
+# project venv (KISS-ICP, evo, rosbags) if present, else system python
+PYBIN := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+PY := env -u PYTHONPATH PYTHONPATH=. $(PYBIN)
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD := 1
 
-.PHONY: test synthetic synthetic-noise world hb50-usd stand-test sensors sensors-bench forest-usd rviz
+.PHONY: test synthetic synthetic-noise world hb50-usd stand-test sensors sensors-bench forest-usd rviz \
+        venv fast-lio m2-run m2-batch m2-summary pose-sensitivity
 
 # --- ROS terminal (system Humble sourced, NOT the Isaac env) ---
 rviz:
@@ -25,6 +28,27 @@ forest-usd:
 
 sensors-bench:
 	PYTHONUNBUFFERED=1 python hb_sim/scripts/sensors_ros.py --no-ros --seconds 20 --density $(DENSITY)
+
+# --- M2 / M3 (run from a normal terminal; the scripts switch environments themselves) ---
+venv:
+	env -u PYTHONPATH /usr/bin/python3 -m venv .venv && env -u PYTHONPATH .venv/bin/pip install -e '.[dev]' kiss-icp evo rosbags
+
+fast-lio:
+	bash mapping/setup_fast_lio.sh
+
+# one carrier run + FAST-LIO2 + KISS-ICP + maps: make m2-run SEED=1 DENSITY=300
+m2-run:
+	bash mapping/run_m2.sh $(SEED) $(DENSITY)
+
+m2-batch:
+	bash mapping/run_m2_batch.sh
+
+m2-summary:
+	$(PY) eval/summarize_m2.py
+
+# needs a run kept with KEEP_BAG=1: make pose-sensitivity RUN=experiments/results/m2/pilot
+pose-sensitivity:
+	$(PY) eval/pose_sensitivity.py --run $(RUN) --out experiments/results/m3/pose_sensitivity_$(notdir $(RUN)).json
 
 # --- plain Python targets ---
 

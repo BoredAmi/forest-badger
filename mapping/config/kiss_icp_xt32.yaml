@@ -1,0 +1,6 @@
+# KISS-ICP for the simulated Hesai XT32. Defaults except max_range (useful range under canopy), which also
+# sets the voxel size to max_range/100 = 0.5 m. Used by mapping/run_kiss_icp.py.
+data:
+  deskew: true          # constant-velocity motion compensation using the per-point 'time' field
+  max_range: 50.0
+  min_range: 0.5

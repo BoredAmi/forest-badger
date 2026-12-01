@@ -21,3 +21,9 @@ ros2_ws/log/
 
 # generated robot assets (rebuild with hb_sim/build_hb50_usd.sh)
 hb_sim/assets/
+
+# Isaac Lab training runs
+logs/
+
+# Hydra run logs (Isaac Lab train/play)
+outputs/

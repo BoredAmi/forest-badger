@@ -1,0 +1,6 @@
+# KISS-ICP variant without motion compensation (same as kiss_icp_xt32.yaml otherwise). On the gaited carrier,
+# KISS-ICP's constant-velocity deskew degraded yaw badly in the pilot run; this variant isolates that effect.
+data:
+  deskew: false
+  max_range: 50.0
+  min_range: 0.5

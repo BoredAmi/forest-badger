@@ -28,21 +28,7 @@ from isaaclab.assets import ArticulationCfg
 
 HB50_USD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "hb50", "hb50.usd")
 
-STAND_HEIGHT = 0.34  # m, body origin above flat ground
-
-STAND_JOINT_POS = {
-    "fr_j0": 0.0, "fr_j1": 0.8142, "fr_j2": -1.4015,
-    "fl_j0": 0.0, "fl_j1": -0.8142, "fl_j2": 1.4015,
-    "rl_j0": 0.0, "rl_j1": -0.8142, "rl_j2": 1.4015,
-    "rr_j0": 0.0, "rr_j1": 0.8142, "rr_j2": -1.4015,
-}  # fmt: skip
-
-MAB_PLACEHOLDER_JOINT_POS = {
-    "fr_j0": 0.0, "fr_j1": 0.5, "fr_j2": -1.2,
-    "fl_j0": 0.0, "fl_j1": -0.5, "fl_j2": 1.2,
-    "rl_j0": 0.0, "rl_j1": -0.5, "rl_j2": 1.2,
-    "rr_j0": 0.0, "rr_j1": 0.5, "rr_j2": -1.2,
-}  # fmt: skip
+from hb_sim.hb50_pose import MAB_PLACEHOLDER_JOINT_POS, STAND_HEIGHT, STAND_JOINT_POS  # noqa: E402,F401
 
 HB50_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(

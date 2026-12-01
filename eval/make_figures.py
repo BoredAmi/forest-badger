@@ -1,0 +1,137 @@
+"""README figures from experiment JSON (static PNG, light surface). Run in the project venv.
+
+    python eval/make_figures.py pose-sensitivity experiments/results/m3/pose_sensitivity_s1_d300.json docs/figures/pose_sensitivity.png
+    python eval/make_figures.py m2 experiments/results/m2/summary.json docs/figures/
+
+Palette: validated categorical slots 1-3 (blue, orange, aqua); text in neutral inks, never series colour;
+one y-scale per panel (separate panels instead of dual axes).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+
+SURFACE, INK, INK2, GRID = "#ffffff", "#191919", "#666666", "#e6e6e6"
+SERIES = ["#257de0", "#f47230", "#00b894"]  # categorical slots 1-3
+plt.rcParams.update({
+    "figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
+    "axes.edgecolor": GRID, "axes.labelcolor": INK2, "xtick.color": INK2, "ytick.color": INK2,
+    "text.color": INK, "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.8,
+    "axes.spines.top": False, "axes.spines.right": False, "font.size": 10, "axes.titlesize": 11,
+    "axes.titlecolor": INK, "axes.titleweight": "bold",
+})  # fmt: skip
+
+
+def _line(ax, x, y, color=SERIES[0], weak=None):
+    """2 px line with 7 pt markers; points flagged `weak` are drawn hollow."""
+    ax.plot(x, y, color=color, linewidth=2, zorder=2)
+    weak = np.zeros(len(x), bool) if weak is None else np.asarray(weak)
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ax.scatter(x[~weak], y[~weak], s=55, color=color, edgecolor=SURFACE, linewidth=1.5, zorder=3)
+    ax.scatter(x[weak], y[weak], s=55, facecolor=SURFACE, edgecolor=color, linewidth=2, zorder=3)
+
+
+def pose_sensitivity(src: Path, out: Path) -> None:
+    d = json.loads(src.read_text())
+    res = d["results"]
+    pos = sorted((r for r in res if r["kind"] == "position"), key=lambda r: r["level"])
+    yaw = sorted((r for r in res if r["kind"] == "yaw"), key=lambda r: r["level"])
+    fig, axes = plt.subplots(2, 2, figsize=(9, 6.2), sharey="row", sharex="col")
+    for col, (rows, xs, xlabel) in enumerate([
+        (pos, [r["level"] * 100 for r in pos], "position error added (RMS, cm)"),
+        (yaw, [r["level"] for r in yaw], "heading error added (RMS, deg)"),
+    ]):  # fmt: skip
+        rec = [r["recall"] for r in rows]
+        dbh = [np.nan if r["dbh_rmse_m"] is None else r["dbh_rmse_m"] * 100 for r in rows]
+        ax = axes[0, col]
+        _line(ax, xs, rec)
+        ax.set_ylim(-0.03, 1.03)
+        ax.set_ylabel("stem recall" if col == 0 else "")
+        ax = axes[1, col]
+        _line(ax, xs, dbh, weak=[r < 0.5 for r in rec])
+        ax.set_ylabel("DBH RMSE (cm)" if col == 0 else "")
+        ax.set_xlabel(xlabel)
+        if col == 1:
+            for a in axes[:, col]:
+                a.set_xscale("log")
+        else:
+            for a in axes[:, col]:
+                a.set_xscale("symlog", linthresh=1)
+        for a in axes[:, col]:
+            a.set_xticks(xs)
+            a.set_xticklabels([f"{x:g}" for x in xs])
+    axes[0, 0].set_title("Smooth position drift")
+    axes[0, 1].set_title("Heading drift")
+    n = res[0]["n_gt"]
+    fig.suptitle("How accurate must odometry be for DBH?", x=0.02, y=0.985, ha="left", fontsize=13, fontweight="bold", color=INK)
+    fig.text(0.02, 0.925, f"Ground-truth LiDAR poses plus controlled errors, same recorded scans; {n} stems within 8 m of the path.\n"
+             "DBH RMSE is over detected stems; hollow points: under half the stems detected (RMSE covers only survivors).",
+             fontsize=9, color=INK2, va="top")  # fmt: skip
+    fig.tight_layout(rect=(0, 0, 1, 0.86))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=160)
+    print(f"[figures] {out}")
+
+
+def m2(summary: Path, outdir: Path) -> None:
+    rows = [r for r in json.loads(summary.read_text()) if re.fullmatch(r"s\d+_d\d+", r["run"])]
+    methods = [("fast_lio", "FAST-LIO2"), ("kiss_icp_nodeskew", "KISS-ICP\n(no deskew)"), ("kiss_icp", "KISS-ICP\n(deskew)")]
+    maps = [("gt", "ground truth"), ("fast_lio", "FAST-LIO2"), ("kiss_icp_nodeskew", "KISS-ICP\n(no deskew)"), ("kiss_icp", "KISS-ICP\n(deskew)")]
+    rng = np.random.default_rng(0)
+
+    # odometry: end drift and heading error per run, one dot per run (dot colour = plot density)
+    dens = sorted({int(r["run"].split("_d")[1]) for r in rows})
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.8))
+    for ax, key, label in ((axes[0], "end_drift_pct", "end drift (% of path)"), (axes[1], "end_yaw_err_deg", "|end heading error| (deg)")):
+        for i, (m, _) in enumerate(methods):
+            for j, d in enumerate(dens):
+                v = [abs(r[m][key]) for r in rows if r[m] and r["run"].endswith(f"_d{d}")]
+                ax.scatter(i + (j - 0.5) * 0.18 + rng.uniform(-0.03, 0.03, len(v)), v, s=46, color=SERIES[j],
+                           edgecolor=SURFACE, linewidth=1.5, zorder=3, label=f"{d} stems/ha" if i == 0 else None)  # fmt: skip
+        ax.set_yscale("log")
+        ax.set_xticks(range(len(methods)))
+        ax.set_xticklabels([m[1] for m in methods])
+        ax.set_ylabel(label)
+        ax.grid(axis="x", visible=False)
+    axes[0].legend(frameon=False, fontsize=9, loc="upper left")
+    fig.suptitle("Odometry on the gaited carrier (3 seeds per density, ~300 m lawnmower paths)", x=0.02, ha="left",
+                 fontsize=12, fontweight="bold", color=INK)  # fmt: skip
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    outdir.mkdir(parents=True, exist_ok=True)
+    fig.savefig(outdir / "m2_odometry.png", dpi=160)
+    print(f"[figures] {outdir / 'm2_odometry.png'}")
+
+    # inventory: recall and DBH RMSE per map source
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.8))
+    for ax, key, label, scale in ((axes[0], "recall", "stem recall (<= 8 m of path)", 1.0), (axes[1], "dbh_rmse_m", "DBH RMSE (cm)", 100.0)):
+        for i, (m, _) in enumerate(maps):
+            for j, d in enumerate(dens):
+                v = [r[f"inv_{m}"]["reachable"].get(key) for r in rows if r.get(f"inv_{m}") and r["run"].endswith(f"_d{d}")]
+                v = [x * scale for x in v if x is not None]
+                ax.scatter(i + (j - 0.5) * 0.18 + rng.uniform(-0.03, 0.03, len(v)), v, s=46, color=SERIES[j],
+                           edgecolor=SURFACE, linewidth=1.5, zorder=3, label=f"{d} stems/ha" if i == 0 else None)  # fmt: skip
+        ax.set_xticks(range(len(maps)))
+        ax.set_xticklabels([m[1] for m in maps])
+        ax.set_ylabel(label)
+        ax.grid(axis="x", visible=False)
+    axes[0].set_ylim(-0.03, 1.03)
+    axes[0].legend(frameon=False, fontsize=9, loc="upper right")
+    fig.suptitle("Inventory on maps built from each pose source (same scans)", x=0.02, ha="left", fontsize=12,
+                 fontweight="bold", color=INK)  # fmt: skip
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    fig.savefig(outdir / "m3_inventory.png", dpi=160)
+    print(f"[figures] {outdir / 'm3_inventory.png'}")
+
+
+if __name__ == "__main__":
+    cmd, src, out = sys.argv[1:4]
+    {"pose-sensitivity": pose_sensitivity, "m2": m2}[cmd](Path(src), Path(out))

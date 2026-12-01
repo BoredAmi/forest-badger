@@ -1,0 +1,49 @@
+# FAST-LIO2 for HB50 + Hesai XT32 (simulated), body frame = IMU frame = HB50 body.
+# Template: run_m2.sh copies it per run and fills in __MAP_FILE__.
+# Deliberately close to upstream velodyne.yaml: only sensor facts and map resolution are changed.
+/**:
+    ros__parameters:
+        feature_extract_enable: false
+        point_filter_num: 2              # upstream 4; XT32 at 10 Hz gives ~22-29k pts/scan
+        max_iteration: 3
+        filter_size_surf: 0.3            # upstream 0.5; stems are 0.07-0.8 m wide
+        filter_size_map: 0.3
+        cube_side_length: 1000.0
+        runtime_pos_log_enable: false
+        map_file_path: "__MAP_FILE__"
+
+        common:
+            lid_topic:  "/points"
+            imu_topic:  "/imu"
+            time_sync_en: false
+            time_offset_lidar_to_imu: 0.0
+
+        preprocess:
+            lidar_type: 2                # Velodyne-style PointCloud2 (x y z intensity time ring)
+            scan_line: 32
+            scan_rate: 10
+            timestamp_unit: 0            # 'time' field is seconds since scan start
+            blind: 0.5
+
+        mapping:
+            acc_cov: 0.1                 # upstream defaults (not tuned to the simulated IMU)
+            gyr_cov: 0.1
+            b_acc_cov: 0.0001
+            b_gyr_cov: 0.0001
+            fov_degree:    360.0
+            det_range:     100.0
+            extrinsic_est_en:  false
+            extrinsic_T: [ 0.0, 0.0, 0.15 ]   # LiDAR origin in the IMU/body frame (hb_sim sensors_ros.py)
+            extrinsic_R: [ 1., 0., 0.,
+                           0., 1., 0.,
+                           0., 0., 1.]
+
+        publish:
+            path_en:  false
+            scan_publish_en:  true
+            dense_publish_en: true
+            scan_bodyframe_pub_en: false
+
+        pcd_save:                        # off: maps are built from the poses by mapping/build_map.py, identically
+            pcd_save_en: false           # for every pose source (the ROS 2 port's /map_save also aborts on an empty buffer)
+            interval: -1
