@@ -29,12 +29,16 @@ procedural forest with exact ground truth → RTX LiDAR + IMU on a moving HB50 �
 - **On SLAM maps, stems seen from two passes appear as two slightly offset arcs.** The circle-fit inlier
   gate had to drop from 0.5 to 0.4 (tuned on seed 1 only, held out on the others) for recall to go from
   0.55 to 0.95 on FAST-LIO2 maps, with ground-truth maps unaffected.
+- **With the robot actually walking (trained RL policy, 6 of 6 routes completed), FAST-LIO2 keeps its
+  3.6–4.1 cm ATE but its maps lose about 11 points of recall** (0.81–0.88, against 0.93–0.97 for the same
+  plots with the kinematic carrier; ground-truth-pose maps unchanged at 0.95–1.00). Removing the best rigid
+  fit barely helps (0.86 → 0.88): the loss is small inconsistency between passes, not global misplacement.
 - **10 ms of LiDAR-IMU timing error is enough to wreck a map in turns** (0.6 rad/s × 10 ms = 0.34°, which
   is 6 cm at 10 m).
 
 ![How accurate must odometry be for DBH?](docs/figures/pose_sensitivity.png)
 
-![End heading error against stem recall, every run](docs/figures/heading_vs_recall.png)
+![End heading error against stem recall, every kinematic-carrier run](docs/figures/heading_vs_recall.png)
 
 ## Status
 
@@ -45,8 +49,8 @@ procedural forest with exact ground truth → RTX LiDAR + IMU on a moving HB50 �
 | M2 Kinematic gaited carrier + FAST-LIO2 / KISS-ICP + evo | done: 3 seeds × 2 densities, plus a gait ablation |
 | M3 Inventory on accumulated maps + pose-sensitivity study | done |
 | M4 Validation on real scans (LAUT, CC BY 4.0) | dataset chosen, download pending (see `datasets/README.md`) |
-| M5 RL locomotion (Isaac Lab) + MuJoCo sim2sim | forest + turn-in-place policy trained, checked in MuJoCo, and walked the full 312 m M2 route on s1_d300 (no fall); more seeds todo |
-| M6 Coverage planning, polish | todo |
+| M5 RL locomotion (Isaac Lab) + MuJoCo sim2sim | done: forest + turn-in-place policy, checked in MuJoCo, completed the M2 route on 6 of 6 plots |
+| M6 Coverage planning, polish | in progress: coverage metric and lane-spacing study done (12.5 m lanes checked in Isaac) |
 
 ## Results
 
@@ -132,27 +136,60 @@ policy is checked in MuJoCo on MAB's own MJCF model, which adds joint friction t
 
 `make m2-policy SEED=1 DENSITY=300 POLICY=<model.pt>` drives the HB50 with the forest + turn policy, commanded
 by a pure-pursuit path follower (`hb_sim/follower.py`), with the same LiDAR, IMU noise, odometry and inventory.
-The robot walked the whole 312 m coverage path (11 min simulated, about 30 min wall time) without falling. Two
-earlier attempts did not finish, and each led to a fix: in-place U-turns stalled on a slope, so lane ends now
-use tight walking turns; and a fall on a 14 cm root next to a stem led the planner to keep 0.9 m from stems in
-policy runs (`docs/progress_notes.md`).
+**The robot completed all six plots** (304–345 m each, about 11–13 min simulated, no fall or stall). Two earlier
+attempts on the first plot did not finish, and each led to a fix: in-place U-turns stalled on a slope, so lane
+ends now use tight walking turns; and a fall on a 14 cm root next to a stem led the planner to keep 0.9 m from
+stems in policy runs (`docs/progress_notes.md`).
 
-| s1_d300, all 75 stems | kinematic carrier | walking policy |
-| --- | --- | --- |
-| FAST-LIO2 ATE / end heading error | 3.6 cm / −0.01° | 3.6 cm / −0.25° |
-| FAST-LIO2 map: recall / DBH RMSE / position RMSE | 0.93 / 1.65 cm / 6.2 cm | 0.84 / 1.99 cm / 16.2 cm |
-| KISS-ICP ATE (no deskew / deskew) | 64 cm / diverged | 3.7 m / 14 m (both +21° heading) |
-| ground-truth poses: recall / DBH RMSE / DBH bias | 0.96 / 0.95 cm / +0.74 cm | 0.95 / 0.54 cm / +0.40 cm |
+| plot | FAST-LIO2 ATE: carrier / policy | end heading: carrier / policy | FAST-LIO2 map recall: carrier / policy | GT-pose map recall: carrier / policy |
+| --- | --- | --- | --- | --- |
+| s1, 300/ha | 3.6 / 3.6 cm | −0.01° / −0.25° | 0.93 / 0.84 | 0.96 / 0.95 |
+| s2, 300/ha | 3.1 / 3.6 cm | −0.06° / −0.50° | 0.97 / 0.88 | 0.99 / 0.99 |
+| s3, 300/ha | 3.6 / 4.0 cm | +0.01° / −0.07° | 0.96 / 0.81 | 0.97 / 1.00 |
+| s1, 800/ha | 3.8 / 4.1 cm | −0.00° / −0.03° | 0.97 / 0.86 | 0.99 / 0.99 |
+| s2, 800/ha | 42 / 4.0 cm | −0.63° / −0.23° | 0.00 / 0.81 | 0.97 / 0.98 |
+| s3, 800/ha | 3.6 / 4.0 cm | −0.03° / −0.07° | 0.97 / 0.85 | 0.98 / 0.98 |
 
-- **Real gait motion leaves FAST-LIO2's position accuracy unchanged but costs heading, and heading is what
-  the inventory depends on.** ATE is identical, but the end heading error is 25 times larger. Recall drops from
-  0.93 to 0.84, mostly among large stems (> 30 cm: 0.68 recall), whose arcs are the first to split when scans
-  are misaligned by a fraction of a degree. This matches the heading-vs-recall relation from the carrier runs.
-- **KISS-ICP fails on the real gait.** In the two partial attempts it worked in one mode and not the other; on
-  the full route both modes drift by about 21°.
-- **The ground-truth-pose DBH bias halves (+0.74 → +0.40 cm).** Policy runs render the LiDAR every 5 ms
-  instead of 10 ms, which supports the render-artefact explanation for the bias.
-- One seed and density so far; the ≥ 90 % route-success criterion needs more plots.
+All stems in the plot; full per-run table in `experiments/results/m2/summary.md`.
+
+![Kinematic carrier vs walking policy](docs/figures/carrier_vs_policy.png)
+
+- **Real gait costs map consistency, not trajectory accuracy.** FAST-LIO2's ATE barely moves, but recall on
+  its maps drops by 9–15 points on each of the five plots where the carrier run worked, mostly among large
+  stems. Along the route its heading error is 0.17–0.41° RMS against 0.06–0.08° on the carrier (working runs),
+  and it carries a nearly constant 0.6–1.7° roll/pitch
+  offset that builds up in the first ~10 s (cause still open; the recorded IMU agrees with ground truth).
+- **The offset is not what costs the stems.** Rebuilding the s1/800 map from the same scans
+  (`eval/error_decomposition.py`): FAST-LIO2 poses give recall 0.86; after the best rigid fit to ground truth
+  (trajectory error 76 → 4 cm RMS) still only 0.88; ground-truth poses 0.99. The loss is small inconsistency
+  between passes over the same stem, as in the pose-sensitivity study.
+- **End heading alone is a weak predictor here:** s1/800 ended within 0.03° and still lost 11 points. The
+  carrier runs' "≤ 0.06° end heading" rule is necessary, not sufficient, once the motion is real.
+- **FAST-LIO2 worked on s2/800 under the walking robot** (4 cm, recall 0.81), the plot where it failed on the
+  carrier; with one failure in six on each side, that failure looks circumstantial rather than plot-specific.
+- **KISS-ICP fails on the real gait on every plot** (0.9–20 m ATE, maps recall ≤ 0.03), with or without deskew.
+- **The ground-truth-pose DBH bias drops from +0.63–0.76 cm to +0.35–0.56 cm.** Policy runs render the LiDAR
+  every 5 ms instead of 10 ms, which supports the render-artefact explanation for the bias.
+
+### Coverage and lane spacing (M6)
+
+On every ground-truth-pose map all stems are seen all round at breast height (`eval/coverage.py`), so the 10 m
+lanes over-cover. Scanning the six plots with the geometric proxy (stem occlusion, no canopy, no odometry
+error; `eval/lane_spacing_study.py`):
+
+| lane spacing | path | stems covered (>= 180° arc) | recall | DBH RMSE |
+| --- | --- | --- | --- | --- |
+| 8 m | 308 m | 1.00 | 1.000 | 0.42 cm |
+| 10 m (M2 runs) | 262 m | 1.00 | 1.000 | 0.44 cm |
+| 12.5 m | 215 m | 0.98 | 1.000 | 0.49 cm |
+| 16 m | 167 m | 0.90 | 0.96 | 0.73 cm |
+| 24 m | 112 m | 0.71 | 0.81 | 0.94 cm |
+
+12.5 m lanes would save 18 % of the path at no cost here; from 16 m the far sides of stems go unseen. The proxy
+has no canopy or shrub occlusion, so one plot was checked in Isaac with the walking policy (s1, 300/ha): 12.5 m
+lanes gave a 265 m path instead of 312 m (−15 %), completed without a fall, with every stem still covered all round
+and the same ground-truth-pose recall (0.947); the FAST-LIO2 map gave 0.80 against 0.84, within the run-to-run
+spread of the policy runs (0.81–0.88).
 
 ## Quick start
 
@@ -217,5 +254,5 @@ Two Isaac Sim 5.1 LiDAR issues are worked around in `hb_sim/scripts/sensors_ros.
 
 Simulation results here are upper bounds under stated assumptions; see
 [`docs/limitations.md`](docs/limitations.md). In particular: no canopy, clean single-return LiDAR,
-idealised sensor timing and extrinsics, a kinematic carrier for most M2 runs (one walking-policy run so far), and
+idealised sensor timing and extrinsics, the kinematic carrier's idealised motion in the main M2 batch (the walking-policy runs remove it), and
 Isaac rendering each 10 ms LiDAR slice from a single pose.

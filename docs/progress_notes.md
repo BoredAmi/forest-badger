@@ -181,3 +181,80 @@ roots + logs), commanded by a pure-pursuit follower (`hb_sim/follower.py`). The 
   - Open: FAST-LIO2 IMU covariances were tuned for a 400 Hz IMU, the policy runs publish 200 Hz; KISS-ICP
     divergence location not yet looked at; only one plot.
 
+
+## Policy runs on more plots, and where FAST-LIO2 loses stems under real gait
+
+- Batch `mapping/run_policy_batch.sh` (resumable; survived two shutdowns): s2_d300 (318 m),
+  s3_d300 (320 m) and s1_d800 (369 m) all completed with no fall or stall. Per-run numbers in
+  `policy_batch.log` and each run dir.
+- `make test` works under a sourced ROS environment (the Makefile unsets PYTHONPATH); only a bare `pytest`
+  call picks up ROS's launch plugin and fails on `lark`.
+- **Along-route error** (FAST-LIO2, start-pose aligned, all M2 runs with an inventory): the policy runs have
+  heading RMS 0.17–0.41° (carrier 0.06–0.08° on the working runs) and height RMS 0.3–0.8 m (carrier 0.03–0.07 m). The height error
+  comes from a nearly **constant roll/pitch offset of 0.6–1.7°** (carrier 0.1–0.2°) that builds up in the first
+  ~10 s and then stays: 1.4° over ~30 m is the 0.75 m height error of s1_d800_policy. The recorded IMU agrees
+  with the ground-truth motion (accelerometer residual 0.03° tilt-equivalent), FAST-LIO2 initialises while the
+  robot stands, and the config already uses the upstream `acc_cov` 0.1, so the cause is still open (candidates:
+  gyro integration at 200 Hz under foot impacts during the first seconds of map building).
+- **Error decomposition** (`eval/error_decomposition.py`, s1_d800_policy, all stems in plot): maps rebuilt
+  from the same scans with ground-truth poses plus parts of FAST-LIO2's actual error.
+
+  | poses | recall | DBH RMSE | position RMSE |
+  | --- | --- | --- | --- |
+  | ground truth | 0.99 | | |
+  | FAST-LIO2 (start-aligned) | 0.86 | 1.88 cm | 12.8 cm |
+  | FAST-LIO2 after best rigid fit | 0.88 | 1.75 cm | 5.2 cm |
+  | GT + FAST-LIO2 height + tilt | 0.85 | 3.21 cm | 3.7 cm |
+  | GT + FAST-LIO2 xy + heading | 0.64 | 2.02 cm | 11.8 cm |
+  | GT + single components (z / xy / yaw / tilt) | 0.35 / 0.14 / 0.77 / 0.32 | | |
+
+  Reading: the rigid fit brings the trajectory to 4 cm RMS (from 76 cm) but recall only from 0.86 to 0.88, so
+  the global misplacement (mostly the tilt) costs position accuracy, not stems. Stems are lost to the small
+  *internal* inconsistency between passes. Single components, and even the coupled pairs, are worse than the
+  full error because the error parts are correlated (a tilted map is self-consistent; height or tilt alone is
+  not), so they are sensitivities, not shares of the loss.
+
+## M6: coverage and lane spacing
+
+- `eval/coverage.py`: per-stem breast-height coverage of a map (points and angular arc in a ring around the
+  stem, 1.2–1.4 m). On every ground-truth-pose M2 map (carrier and policy, 300 and 800/ha) all stems are
+  covered (median arc 360°), so stems missed on those maps are not a coverage problem; the 10 m lanes over-cover.
+- `eval/lane_spacing_study.py` (`experiments/results/m6/lane_spacing.json`): the six M2 plots scanned with the
+  geometric proxy (stem occlusion, range-dependent density, no odometry error, no canopy) along lawnmower paths
+  with different lane spacing. Means over the six plots:
+
+  | lane spacing | lanes | path | covered (>= 20 pts, >= 180°) | recall 300/ha | recall 800/ha | DBH RMSE |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 6 m | 8 | 400 m | 1.00 | 1.000 | 1.000 | 0.37 cm |
+  | 8 m | 6 | 308 m | 1.00 | 1.000 | 1.000 | 0.42 cm |
+  | 10 m | 5 | 262 m | 1.00 | 1.000 | 1.000 | 0.44 cm |
+  | 12.5 m | 4 | 215 m | 0.98 | 1.000 | 1.000 | 0.49 cm |
+  | 16 m | 3 | 167 m | 0.90 | 0.973 | 0.950 | 0.73 cm |
+  | 24 m | 2 | 112 m | 0.71 | 0.818 | 0.805 | 0.94 cm |
+
+  12.5 m lanes would cut the path by 18 % with no loss here; from 16 m stems lose their far side and recall
+  drops. The proxy has no canopy, shrub occlusion or odometry error, so this is an optimistic bound; a 12.5 m
+  Isaac run is the check.
+
+## Policy batch complete: 6 of 6 routes
+
+- s2_d800_policy (350 m path) and s3_d800_policy (362 m) also completed, no fall or stall: **6/6 plots** with the
+  forest + turn policy (M5 criterion >= 90 % met).
+  - s2_d800: FAST-LIO2 ATE 4.0 cm, end heading −0.23°, map recall 0.81 (the carrier run on this plot failed:
+    42 cm, recall 0); KISS-ICP 10.7 m / 10.9 m ATE.
+  - s3_d800: FAST-LIO2 ATE 4.0 cm, −0.07°, map recall 0.85; KISS-ICP 20 m / 17 m.
+  - Ground-truth-pose maps 0.975 on both.
+- Summary (`eval/summarize_m2.py`, new section "Kinematic carrier vs walking policy"; figure
+  `docs/figures/carrier_vs_policy.png`): FAST-LIO2 map recall 0.81–0.88 on all six policy runs vs 0.93–0.97 on
+  the five working carrier runs; ATE 3.6–4.1 cm vs 3.1–3.8 cm. Tilt offset 0.6–1.7° on all six policy runs.
+- `heading_vs_recall.png` now plots carrier runs only (it illustrates the carrier odometry study); the policy
+  runs show that a small end heading error is not sufficient once the motion is real (s1_d800_policy: −0.03°,
+  recall 0.86).
+
+## Isaac check of 12.5 m lanes (walking policy, s1_d300)
+
+`RUN_DIR=experiments/results/m2/s1_d300_policy_lane12.5 bash mapping/run_m2.sh 1 300 --policy <ckpt> --lane-spacing 12.5`:
+path 265 m planned (312 m with 10 m lanes), completed, no fall or stall. FAST-LIO2 ATE 3.8 cm, end heading −0.44°,
+map recall 0.80 (10 m lanes: 0.84). Ground-truth-pose map recall 0.947 (same as with 10 m lanes); coverage 1.00
+with median arc 360° (`eval/coverage.py`). KISS-ICP diverged (10–20 m ATE). Supports the proxy result: 12.5 m
+lanes cost nothing in coverage on this plot. One plot only.

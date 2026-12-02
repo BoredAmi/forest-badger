@@ -43,6 +43,39 @@ def fmt(v, scale=1.0, nd=2):
     return "n/a" if v is None or (isinstance(v, float) and not np.isfinite(v)) else f"{v * scale:.{nd}f}"
 
 
+def pairs_section(rows: list[dict]) -> list[str]:
+    """Kinematic carrier (s<seed>_d<density>) vs the walking policy (..._policy) on the same plot, all stems."""
+    by = {r["run"]: r for r in rows}
+    pairs = [(by[n[: -len("_policy")]], r) for n, r in by.items() if n.endswith("_policy") and n[: -len("_policy")] in by]
+    if not pairs:
+        return []
+    L = ["", "## Kinematic carrier vs walking policy (same plot, all stems in plot)", "",
+         "| run | motion | path m | FAST-LIO2 ATE cm | end yaw deg | FAST-LIO2 map recall | DBH RMSE cm | pos RMSE cm | GT-pose map recall | GT DBH bias cm |",
+         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]  # fmt: skip
+    for c, p in sorted(pairs, key=lambda x: (int(x[0]["run"].split("_d")[1]), x[0]["run"])):
+        for label, r in (("carrier", c), ("policy", p)):
+            m, f, g = r["fast_lio"], r["inv_fast_lio"], r["inv_gt"]
+            if not (m and f and g):
+                continue
+            fa, ga = f["all"], g["all"]
+            L.append(f"| {c['run']} | {label} | {m['path_length_m']:.0f} | {fmt(m['ate_rmse_m'], 100, 1)} | {m['end_yaw_err_deg']:+.2f} | "
+                     f"{fa['recall']:.3f} | {fmt(fa.get('dbh_rmse_m'), 100)} | {fmt(fa.get('pos_rmse_m'), 100, 1)} | "
+                     f"{ga['recall']:.3f} | {fmt(ga.get('dbh_bias_m'), 100)} |")  # fmt: skip
+    L += ["", "| density | motion | plots | FAST-LIO2 ATE cm | abs end yaw deg | FAST-LIO2 map recall | DBH RMSE cm | GT-pose map recall |",
+          "| --- | --- | --- | --- | --- | --- | --- | --- |"]  # fmt: skip
+    for d in sorted({int(c["run"].split("_d")[1]) for c, _ in pairs}):
+        for i, label in ((0, "carrier"), (1, "policy")):
+            rs = [pr[i] for pr in pairs if pr[0]["run"].endswith(f"_d{d}") and pr[i]["fast_lio"] and pr[i]["inv_fast_lio"] and pr[i]["inv_gt"]]
+            if not rs:
+                continue
+            dbh = [r["inv_fast_lio"]["all"]["dbh_rmse_m"] for r in rs if "dbh_rmse_m" in r["inv_fast_lio"]["all"]]
+            L.append(f"| {d} /ha | {label} | {len(rs)} | {np.mean([r['fast_lio']['ate_rmse_m'] for r in rs]) * 100:.1f} | "
+                     f"{np.mean([abs(r['fast_lio']['end_yaw_err_deg']) for r in rs]):.2f} | "
+                     f"{np.mean([r['inv_fast_lio']['all']['recall'] for r in rs]):.3f} | {fmt(np.mean(dbh) if dbh else None, 100)} | "
+                     f"{np.mean([r['inv_gt']['all']['recall'] for r in rs]):.3f} |")  # fmt: skip
+    return L
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--runs", type=Path, default=REPO / "experiments/results/m2")
@@ -101,6 +134,7 @@ def main(argv=None) -> None:
                          f"{np.mean([q['precision'] for q in qs]):.3f} | {fmt(np.mean(rm) if rm else None, 100)} | "
                          f"{fmt(np.mean(bs) if bs else None, 100)} |")  # fmt: skip
 
+    L += pairs_section(rows)
     (a.runs / "summary.md").write_text("\n".join(L) + "\n")
     (a.runs / "summary.json").write_text(json.dumps(rows, indent=2, default=float))
     print("\n".join(L))
