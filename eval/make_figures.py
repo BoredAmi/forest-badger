@@ -2,6 +2,7 @@
 
     python eval/make_figures.py pose-sensitivity experiments/results/m3/pose_sensitivity_s1_d300.json docs/figures/pose_sensitivity.png
     python eval/make_figures.py m2 experiments/results/m2/summary.json docs/figures/
+    python eval/make_figures.py m4 experiments/results/m4 docs/figures/
 
 Palette: validated categorical slots 1-3 (blue, orange, aqua); text in neutral inks, never series colour;
 one y-scale per panel (separate panels instead of dual axes).
@@ -189,6 +190,42 @@ def heading_vs_recall(summary: Path, outdir: Path) -> None:
     print(f"[figures] {outdir / 'heading_vs_recall.png'}")
 
 
+def m4(resdir: Path, outdir: Path) -> None:
+    """LAUT real scans: detection rate by DBH class, this pipeline vs the dataset paper (all plots, DBH >= 5 cm)."""
+
+    def classes(path: Path, key: str):
+        plots = json.loads(path.read_text())["plots"].values()
+        names = list(next(iter(plots))[key]["cls"])
+        n = np.array([sum(p[key]["cls"][c][0] for p in plots) for c in names])
+        d = np.array([sum(p[key]["cls"][c][1] for p in plots) for c in names])
+        return names, 100 * d / np.maximum(n, 1), n
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.0), sharey=True)
+    for ax, sc in zip(axes, ("PLS", "TLS")):
+        series = [(resdir / f"laut_{sc.lower()}.json", "paper", "dataset paper (Gollob et al.)", SERIES[0]),
+                  (resdir / f"laut_{sc.lower()}.json", "ours", "this pipeline, real-data options", SERIES[1]),
+                  (resdir / f"laut_{sc.lower()}_simcfg.json", "ours", "this pipeline, simulation defaults", SERIES[2])]  # fmt: skip
+        series = [x for x in series if x[0].exists()]
+        w = 0.8 / len(series)
+        for i, (f, key, label, col) in enumerate(series):
+            names, dr, n = classes(f, key)
+            x = np.arange(len(names)) + (i - (len(series) - 1) / 2) * w
+            ax.bar(x, dr, width=w - 0.03, color=col, label=label, zorder=2)
+        ax.set_xticks(np.arange(len(names)))
+        ax.set_xticklabels([f"{c} cm\n(n={k})" for c, k in zip(names, n)], fontsize=9)
+        ax.set_title(f"{sc}: {'handheld SLAM, 20 plots' if sc == 'PLS' else 'static scanner, 17 plots'}", loc="left")
+        ax.grid(axis="x", visible=False)
+        ax.set_ylim(0, 105)
+    axes[0].set_ylabel("trees detected (%)")
+    h, lab = axes[0].get_legend_handles_labels()
+    fig.legend(h, lab, frameon=False, fontsize=9, ncol=3, loc="upper left", bbox_to_anchor=(0.02, 0.92))
+    fig.suptitle("Real scans (LAUT): large stems are found, small stems in clutter are the gap", x=0.02, ha="left",
+                 fontsize=12, fontweight="bold", color=INK)  # fmt: skip
+    fig.tight_layout(rect=(0, 0, 1, 0.86))
+    fig.savefig(outdir / "laut_detection_by_dbh.png", dpi=160)
+    print(f"[figures] {outdir / 'laut_detection_by_dbh.png'}")
+
+
 if __name__ == "__main__":
     cmd, src, out = sys.argv[1:4]
-    {"pose-sensitivity": pose_sensitivity, "m2": m2}[cmd](Path(src), Path(out))
+    {"pose-sensitivity": pose_sensitivity, "m2": m2, "m4": m4}[cmd](Path(src), Path(out))

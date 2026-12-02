@@ -11,7 +11,8 @@ simplified, which way it biases the results, and what would close the gap.
 | LiDAR-IMU timing (from the experiment above). | A 10 ms timing error is enough to wreck the map in turns. | Time-sync the real sensors to well under 5 ms (PTP or hardware sync), or estimate the offset (e.g. LI-Init). |
 | Per-point timestamps are reconstructed from azimuth. Isaac 5.1's scan buffer returns timestamps for only half of the points (a buffer-size bug). | Validated against the real half: < 30 us error. Negligible. | Use the real timestamps once the bug is fixed (the code switches automatically). |
 | Perfect LiDAR-IMU time sync and known extrinsics. | Optimistic for FAST-LIO2, which also has a known extrinsic here. | Add a timing offset and an extrinsic error, then measure sensitivity. |
-| Clean returns: no multi-echo, no mixed pixels at stem edges, no intensity-dependent dropouts. | DBH likely optimistic. Mixed pixels bias real DBH upward by mm to cm. | Edge-noise ablation; real-data validation (M4). |
+| Clean returns: no multi-echo, no mixed pixels at stem edges, no intensity-dependent dropouts. | DBH likely optimistic. Mixed pixels bias real DBH upward by mm to cm. On LAUT TLS this pipeline overestimates DBH by about +1.2 cm (median), constant over range and arc seen; cause not found. | Edge-noise ablation. |
+| Stem-surface noise. The simulated XT32 maps are about as clean as a static scanner (LAUT TLS: 0.9 cm robust sigma around stems); a handheld SLAM map (LAUT PLS, ZEB Horizon) has 3.0 cm. | Confirmed in simulation: the Isaac FAST-LIO2 maps have 2.9–3.2 cm against 1.6 cm with ground-truth poses, so a band set from the sensor spec rejects most stems; `band_from_cloud` measures it on the map. At 3 cm a 5–10 cm stem is a blob, not a ring: this pipeline detects 9 % of them on PLS. | Noise ablation on the simulated maps at 1–3 cm; a better small-stem detector. |
 | IMU noise from a BMI088-class datasheet, white noise plus bias random walk. No temperature effects, vibration rectification or scale errors. | Optimistic IMU, mainly helping FAST-LIO2. | Larger biases and scale factor; a vibration spectrum from a real HB50. |
 
 ## Scene (forestgen)
@@ -19,7 +20,8 @@ simplified, which way it biases the results, and what would close the gap.
 | Simplification | Effect | Closing the gap |
 | --- | --- | --- |
 | No canopy or branches. Crowns are omitted because solid crown shapes would block far more LiDAR than real foliage. | No upward clutter, and no occlusion from low branches. The XT32's ±16° field of view sees few crowns near the robot. | Porous crown models (leaf instancers), dead lower branches. |
-| Shrubs are clusters of 4–12 cm spheres. | Too regular. Single "leaves" look like thin stems in the breast-height slice (handled by stem verification, see below). | Leaf and branch geometry from a plant generator; real-data validation. |
+| Shrubs are clusters of 4–12 cm spheres. | Too regular. Single "leaves" look like thin stems in the breast-height slice (handled by stem verification, see below). | Leaf and branch geometry from a plant generator. |
+| No regrowth, low branches or dense understorey at breast height. | The largest gap found on real scans (M4): on LAUT a stem's breast-height cluster is 1–2 m wide with branches and regrowth, only 15–40 % of its points are on the stem; with the simulation settings the pipeline found a third of the stems with 40 % false positives. | Done in part: forestgen has optional regrowth saplings (leafy crowns) and dead low branches. With them the simulation reproduces the failure (simulation settings, Isaac FAST-LIO2 map: precision 0.99 -> 0.51) though milder than LAUT, and gates chosen there beat the LAUT-tuned ones on real scans. Still missing: shrubs with real leaf geometry, live branches, ivy. |
 | Stems are smooth meshes with ±3 mm bark noise, taper, root flare and lean, but no forks, wounds, moss or ivy. | DBH optimistic for irregular stems. | Forked stems; per-species bark profiles. |
 | Rigid, dry, static world: no wind, no wet surfaces, no soft ground. | Static scene favours SLAM. | Wind sway on crowns and stems; terrain compliance (M5). |
 
@@ -47,6 +49,10 @@ simplified, which way it biases the results, and what would close the gap.
   the sphere-shrub false positives but costs recall where few points reach 2–3 m (short paths, occluded
   stems).
 - **DTM.** Lowest point per 1 m cell. It is fine on these gentle slopes (5° plus micro-relief); steep or
-  cluttered real plots need CSF or similar.
+  cluttered real plots need CSF or similar. LAUT (10–51 % slope) was run with it unchanged.
+- **Real-data options were chosen on four plots.** On LAUT PLS, dr 59.6 % on the tuning plots 1–4 but 38.0 % on
+  the 16 held-out plots, which include dense plots of small stems the tuning plots under-represent.
+- **Small stems.** On real scans this pipeline detects 20–34 % of stems below 20 cm DBH (the dataset paper
+  57–90 %); above 20 cm 80–92 % (paper 92–99 %). Inventory numbers from simulation (95–100 %) do not transfer.
 - **Scoring region.** "Reachable" stems are those within 8 m of the driven path. All-plot recall is
   reported alongside.

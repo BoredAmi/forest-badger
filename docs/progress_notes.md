@@ -258,3 +258,62 @@ path 265 m planned (312 m with 10 m lanes), completed, no fall or stall. FAST-LI
 map recall 0.80 (10 m lanes: 0.84). Ground-truth-pose map recall 0.947 (same as with 10 m lanes); coverage 1.00
 with median arc 360° (`eval/coverage.py`). KISS-ICP diverged (10–20 m ATE). Supports the proxy result: 12.5 m
 lanes cost nothing in coverage on this plot. One plot only.
+
+## M4: LAUT real scans
+
+- Data in `~/datasets/laut` (PLS 20 plots, TLS 17, LAZ). Findings about the files in `datasets/README.md`:
+  reference X, Y in the clouds' frame (overlay checked), DBH = 4.0 cm means "small, not measured" (741 trees),
+  the paper scores DBH >= 5 cm, and its dr / c / acc definitions. Scoring the paper's per-tree columns with our
+  code reproduces its published totals exactly (PLS 93.3 / 0.7 / 92.6, TLS 68.4 / 1.6 / 67.2).
+- **Simulation settings on PLS plot 1: dr 36 %.** Diagnosis per reference tree: the breast-height cluster holds
+  the stem plus branches, regrowth and shrub (1–2 m wide); circle fits are clean (rmse ~1.1 cm) but the inlier
+  ratio over the cluster is 0.16–0.4, under the 0.4 gate.
+- Tried, on PLS plots 1–4 only (tuning set; 5–20 held out):
+  - smaller DBSCAN radius (0.10, 0.06): commission 54–74 %, fragments pass the circle fit;
+  - verticality filter (local PCA normal, |n_z| small): commission up (22–58 %), dropped;
+  - multi-slice consistency (circle recurs in >= 3 of 5 bands, 0.8–2.0 m): commission 34 % -> 2 %;
+  - local RANSAC sampling (triples within 0.5 m): whole-cluster sampling draws three stem points with
+    p ~ 0.2^3 when the stem is 20 % of the cluster;
+  - local inlier ratio (points within r + band of the centre);
+  - inlier band from measured stem-surface noise (robust sigma of residuals around stems >= 20 cm):
+    PLS 3.0 cm (ZEB Horizon spec +-3 cm), TLS 0.9 cm. With the 2 cm band genuine stems had local ratios 0.45-0.6;
+  - circles through a small stem plus adjacent clutter (65–95 cm for 6–15 cm stems) were the remaining gross
+    errors; occupied-bin arc did not remove them (the clutter fills 170–240 deg); local inlier ratio 0.7 did
+    (0.6: dr 64.6, c 3.4, RMSE 8 cm; 0.7: dr 59.2, c 1.9, RMSE 1.9 cm; 0.8: dr 26.9).
+- Result (`make m4-laut`, ~1.5 h): PLS dr 40.3 / c 3.6 / acc 38.8 (paper 93.3 / 0.7 / 92.6); tuning plots 59.6,
+  held-out 38.0. TLS 52.6 / 3.4 / 50.7 (paper 68.4 / 1.6 / 67.2). Simulation settings on PLS: 33.0 / 40.2 / 10.8.
+  By DBH: >= 20 cm PLS 79.8 % (paper 99.4), TLS 91.6 % (92.3); < 20 cm PLS 20.1 % (90.2), TLS 33.9 % (56.9).
+  DBH median abs error PLS 1.22 cm (paper 1.49), TLS 1.45 (0.92); RMSE inflated by gross errors on dense plots
+  (PLS 45 errors > 5 cm, plots 5, 6, 9).
+- TLS DBH bias +1.2 cm (median) on the tuning plots, the same for arc < 180 / 180-270 / > 270 deg, range 0-7 /
+  7-14 / 14-21 m and DBH 5-10 / 10-20 / > 20 cm; a 1 cm band does not change it. Open.
+- Open: small stems under 3 cm noise (the paper detects 84 % of 5–10 cm PLS stems); the dense held-out plots;
+  adding regrowth and low branches to forestgen so the simulation exercises these checks.
+
+## M4 follow-up: clutter in simulation
+
+- forestgen: `Sapling` (1–4 cm stems, leafy ellipsoid crowns, clumps of ~12, half the clumps 0.3–1.5 m from a
+  tree) and `Branch` (dead, 0.8–3 m up, 0.3–1.5 m long, 1–4 cm). Own RNG streams (k = 5, 6, 7), off by default,
+  so every earlier plot is unchanged (tested). Meshes are visual-only in Isaac; the scan proxy samples them as
+  thin tubes and crown points.
+- Scan-proxy study (`make m4-clutter`): with LAUT DBH and 3 cm noise, clutter takes the simulation settings from
+  0.992 / 1.000 to 0.806 / 0.806 (recall / precision), real-data settings 0.821 / 1.000 -> 0.713 / 0.975. Stems
+  < 15 cm go first (real-data settings 0.64 -> 0.51). Milder than LAUT (0.40), but the same pattern.
+- Gate grid in cluttered simulation (min local inlier 0.5/0.6/0.7 x consistency_min 2/3 x radius tol 0.3/0.5,
+  ranked by acc): 0.7 / 2 / 0.5 (acc 0.772) over the LAUT-tuned 0.7 / 3 / 0.3 (0.719). Run once on LAUT as
+  `--config simtuned`: PLS dr 45.2 / c 7.7 / acc 41.4 (LAUT-tuned 40.3 / 3.6 / 38.8), held-out plots 43.1 / 8.2 /
+  39.2; TLS 61.8 / 5.5 / 58.2 (52.6 / 3.4 / 50.7), TLS >= 20 cm 94.3 % (paper 92.3). Trades commission for
+  detection; the gain is in accuracy, the paper's own summary metric.
+- Isaac, s1_d800, walking policy, 2,000 saplings/ha + 4 branches/tree: 541 saplings, 767 branches, 50.8 k leaf
+  spheres, 0.90 M triangles; real-time factor 0.23 for the full run (path completed, no fall). FAST-LIO2 ATE
+  3.1 cm, KISS-ICP 7.3 cm: clutter does not hurt odometry.
+- Inventory on those maps: the real-data options first collapsed on FAST-LIO2 maps (recall 0.08, clean and
+  cluttered): the 2 cm band from the sensor is too narrow for a SLAM map, where a stem has 3 cm of surface noise
+  (two passes, two offset arcs), so the 0.7 local inlier gate failed. Ablation on the cluttered map: inlier gate
+  0.4 -> 0.865 / 0.70, band 3 cm -> 0.83 / 0.735, consistency off -> no help. Fix: `band_from_cloud` (robust
+  sigma around stems >= 20 cm found with the defaults). Then: GT map 0.970 / 0.975 / 0.65 cm with clutter (simulation
+  settings 0.895 / 0.691 / 1.09), FAST-LIO2 0.820 / 0.719 / 1.26 cm (simulation settings 0.725 / 0.511 / 5.03).
+  Clean maps unchanged (GT 0.995 / 1.000, FAST-LIO2 0.835 / 1.000).
+- Open: the FAST-LIO2 false positives under clutter; LAUT re-run with band_from_cloud instead of the fixed
+  per-scanner noise (should give the same band, since NOISE_M was measured the same way); still milder than LAUT.
+

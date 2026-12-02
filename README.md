@@ -33,6 +33,16 @@ procedural forest with exact ground truth → RTX LiDAR + IMU on a moving HB50 �
   3.6–4.1 cm ATE but its maps lose about 11 points of recall** (0.81–0.88, against 0.93–0.97 for the same
   plots with the kinematic carrier; ground-truth-pose maps unchanged at 0.95–1.00). Removing the best rigid
   fit barely helps (0.86 → 0.88): the loss is small inconsistency between passes, not global misplacement.
+- **On real forest scans the same pipeline finds the large stems but not the small ones, which sizes the
+  simulation-to-reality gap.** On the 37 LAUT plots (2,466 field-measured trees, handheld SLAM and static
+  scans) it detects 80–92 % of stems of DBH >= 20 cm, but only 20–34 % below 20 cm, against 99 % and 57–90 %
+  for the dataset authors' method. In simulation the same code finds 95–100 %. Out of the box, with the
+  simulation settings, it found a third of the stems with 40 % false positives: real breast-height clusters
+  hold branches, regrowth and shrubs that the simulated forests lack, and handheld-SLAM stems carry 3 cm noise.
+- **With regrowth and low branches added to forestgen, the simulation reproduces that failure and becomes a
+  useful place to tune.** Simulation settings on cluttered Isaac plots lose precision (FAST-LIO2 map: 0.99 ->
+  0.51), as on LAUT. Detection gates chosen in the cluttered simulation, with no tuning on real data, beat the
+  ones tuned on four LAUT plots on all real scans: accuracy 38.8 -> 41.4 % (PLS) and 50.7 -> 58.2 % (TLS).
 - **10 ms of LiDAR-IMU timing error is enough to wreck a map in turns** (0.6 rad/s × 10 ms = 0.34°, which
   is 6 cm at 10 m).
 
@@ -48,7 +58,7 @@ procedural forest with exact ground truth → RTX LiDAR + IMU on a moving HB50 �
 | M1 Procedural forest generator (`forestgen`) + Isaac scene builder | done (no canopy, see limitations) |
 | M2 Kinematic gaited carrier + FAST-LIO2 / KISS-ICP + evo | done: 3 seeds × 2 densities, plus a gait ablation |
 | M3 Inventory on accumulated maps + pose-sensitivity study | done |
-| M4 Validation on real scans (LAUT, CC BY 4.0) | dataset chosen, download pending (see `datasets/README.md`) |
+| M4 Validation on real scans (LAUT, CC BY 4.0) | done: 20 handheld-SLAM + 17 static-scanner plots, against field DBH and the dataset paper |
 | M5 RL locomotion (Isaac Lab) + MuJoCo sim2sim | done: forest + turn-in-place policy, checked in MuJoCo, completed the M2 route on 6 of 6 plots |
 | M6 Coverage planning, polish | in progress: coverage metric and lane-spacing study done (12.5 m lanes checked in Isaac) |
 
@@ -171,6 +181,87 @@ All stems in the plot; full per-run table in `experiments/results/m2/summary.md`
 - **The ground-truth-pose DBH bias drops from +0.63–0.76 cm to +0.35–0.56 cm.** Policy runs render the LiDAR
   every 5 ms instead of 10 ms, which supports the render-artefact explanation for the bias.
 
+### Real scans (M4, LAUT)
+
+`eval/eval_laut.py` runs the inventory on the LAUT plots (Gollob et al. 2020, CC BY 4.0; 20 m radius, Austrian
+beech/spruce forest on 10–51 % slopes; field DBH; notes in `datasets/README.md`) and scores it exactly as the
+dataset paper does: trees with DBH >= 5 cm; detection rate dr = TP / trees, commission c = FP / (TP + FP),
+accuracy acc = (TP − FP) / trees. The paper's own per-tree results are scored by the same code and reproduce its
+published totals exactly (PLS 93.3 / 0.7 / 92.6, TLS 68.4 / 1.6 / 67.2), which checks the scoring.
+
+| scans | method | dr % | c % | acc % | dr, DBH >= 20 cm | dr, DBH < 20 cm | DBH median abs err | DBH RMSE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| PLS, 20 plots, 2,466 trees | dataset paper | 93.3 | 0.7 | 92.6 | 99.4 % | 90.2 % | 1.49 cm | 3.01 cm |
+| | this pipeline, real-data options | 40.3 | 3.6 | 38.8 | 79.8 % | 20.1 % | 1.22 cm | 7.20 cm |
+| | this pipeline, simulation settings | 33.0 | 40.2 | 10.8 | 46.7 % | 26.0 % | 1.40 cm | 4.91 cm |
+| | this pipeline, gates chosen in cluttered simulation | 45.2 | 7.7 | 41.4 | 82.9 % | 25.9 % | 1.25 cm | 7.17 cm |
+| TLS, 17 plots, 2,237 trees | dataset paper | 68.4 | 1.6 | 67.2 | 92.3 % | 56.9 % | 0.92 cm | 3.04 cm |
+| | this pipeline, real-data options | 52.6 | 3.4 | 50.7 | 91.6 % | 33.9 % | 1.45 cm | 5.06 cm |
+| | this pipeline, gates chosen in cluttered simulation | 61.8 | 5.5 | 58.2 | 94.3 % | 46.2 % | 1.44 cm | 5.04 cm |
+
+![LAUT: detection rate by DBH class](docs/figures/laut_detection_by_dbh.png)
+
+- **The simulation settings fail on real clouds,** and not because of DBH: a stem's breast-height cluster also
+  holds branches, regrowth and shrub (the cluster is 1–2 m wide), so only 15–40 % of its points lie on the stem
+  circle, RANSAC sampling the whole cluster rarely draws three stem points, and the circles it accepts are often
+  strung through clutter (PLS commission 40 %).
+- **Real-data options** (`forest_inventory.InventoryConfig`, all off by default so the simulation results are
+  unchanged): RANSAC triples sampled locally; inlier ratio measured around the circle rather than over the whole
+  cluster; the circle must recur in 3 of 5 height bands between 0.8 and 2.0 m; inlier band set to the scanner's
+  measured stem-surface noise (PLS 3.0 cm, matching the ZEB Horizon's ±3 cm spec; TLS 0.9 cm, close to the
+  simulated XT32). A verticality filter and smaller DBSCAN radii were tried and made things worse. All of this was
+  chosen on PLS plots 1–4 only.
+- **It does not generalise well.** PLS dr falls from 59.6 % on the four tuning plots to 38.0 % on the 16 held-out
+  ones, which include the dense plots of small stems (plots 5, 6, 9: 280–420 trees, dr 12–37 %).
+- **Large stems are found; small stems are the gap.** With 3 cm noise a 5–10 cm PLS stem is a blob, not a ring;
+  this pipeline detects 9 % of them (the paper 84 %). On TLS (0.9 cm noise) it matches the paper above 20 cm.
+- **Where a stem is detected, DBH is as good as the paper's** (median abs error 1.22 cm PLS, against 1.49 cm).
+  The RMSE is inflated by 45 gross errors on the dense plots: circles through a small stem and the clutter next
+  to it that survive every gate.
+- **On TLS, DBH is biased by about +1.2 cm** (median), constant across arc seen, range (0–20 m) and DBH class;
+  the paper's TLS bias is −0.5 cm, so it is this pipeline. Cause not found.
+
+### Clutter in simulation (M4 follow-up)
+
+forestgen can now add the clutter that broke the pipeline on LAUT: regrowth saplings (stems 1–4 cm with leafy
+crowns, in clumps, half of them within 1.5 m of a tree; `--saplings-per-ha`) and dead low branches (0.8–3 m up,
+1–4 cm thick; `--branches-per-tree`). Both are off by default, visual-only in Isaac (no colliders), and cost
+about a quarter of the real-time factor (s1_d800: 0.69 -> 0.51 in the smoke test).
+
+`eval/clutter_study.py` runs the six M2 plot configurations through the geometric scan proxy with and without
+clutter (2,000 saplings/ha, 4 branches per tree), at 1 and 3 cm noise. With the LAUT DBH distribution and 3 cm
+noise, recall / precision:
+
+| clutter | simulation settings | real-data settings |
+| --- | --- | --- |
+| none | 0.992 / 1.000 | 0.821 / 1.000 |
+| saplings + branches | 0.806 / 0.806 | 0.713 / 0.975 |
+
+The simulation now fails the way LAUT does (clutter costs the simulation settings their precision, small stems
+go first), though milder: 0.71 recall against LAUT PLS 0.40. `--gate-grid` re-chooses the two consistency gates
+there (ranked by the paper's accuracy, (TP − FP) / trees): a circle must recur in 2 of 5 bands, not 3, with
+±50 % radius, not ±30 %. Run once on all LAUT plots (`eval_laut.py --config simtuned`), these beat the gates
+tuned on LAUT plots 1–4 on both scanners (table above): the cluttered simulation is now realistic enough to tune in.
+
+Full Isaac run with clutter (s1_d800, walking policy, `--saplings-per-ha 2000 --branches-per-tree 4`; route
+completed, FAST-LIO2 ATE 3.1 cm, KISS-ICP 7.3 cm, unchanged by the clutter). Inventory on the maps, recall /
+precision / DBH RMSE (`mapping/run_clutter_inventory.sh`):
+
+| map | settings | no clutter | clutter |
+| --- | --- | --- | --- |
+| ground-truth poses | simulation | 0.990 / 0.995 / 0.70 cm | 0.895 / 0.691 / 1.09 cm |
+| | real-data, band from map | 0.995 / 1.000 / 0.69 cm | 0.970 / 0.975 / 0.65 cm |
+| FAST-LIO2 | simulation | 0.860 / 0.994 / 1.88 cm | 0.725 / 0.511 / 5.03 cm |
+| | real-data, band from map | 0.835 / 1.000 / 1.45 cm | 0.820 / 0.719 / 1.26 cm |
+
+- The real-data options are needed on cluttered simulated maps as well, and they cost almost nothing on clean ones.
+- **The inlier band must come from the map, not the sensor spec.** A stem in the FAST-LIO2 map has 3 cm of
+  surface noise (two passes give two slightly offset arcs), against 1.6 cm with ground-truth poses: about LAUT
+  PLS against TLS. With the band set from the sensor (2 cm), the 0.7 local inlier gate rejected almost every stem
+  (recall 0.08 on the clean FAST-LIO2 map). `InventoryConfig.band_from_cloud` measures it on the cloud itself
+  (robust sigma of residuals around stems >= 20 cm).
+- The remaining FAST-LIO2 false positives under clutter (precision 0.72) are not yet analysed.
+
 ### Coverage and lane spacing (M6)
 
 On every ground-truth-pose map all stems are seen all round at breast height (`eval/coverage.py`), so the 10 m
@@ -195,7 +286,7 @@ spread of the policy runs (0.81–0.88).
 
 ```bash
 make venv          # project venv: KISS-ICP, evo, rosbags (+ the packages here)
-make test          # unit + end-to-end tests (34)
+make test          # unit + end-to-end tests (46)
 make synthetic     # inventory on the geometric scan proxy (no simulator)
 ```
 
@@ -207,6 +298,13 @@ make fast-lio                     # once: build FAST-LIO2 (pinned) in ~/hb_ws
 make m2-run SEED=1 DENSITY=300    # carrier run -> bag -> FAST-LIO2 + KISS-ICP -> metrics -> maps (~35 min)
 make m2-batch                     # 3 seeds x 2 densities + gait ablation
 make m2-summary                   # tables in experiments/results/m2/summary.md
+```
+
+Real scans (LAUT, about 15 GB, downloaded by hand: see `datasets/README.md`):
+
+```bash
+make m4-laut                      # PLS + TLS (real-data and sim-chosen gates) + PLS with simulation settings, ~4 h
+make m4-clutter                   # clutter study on the scan proxy + gate grid -> experiments/results/m4/
 ```
 
 Interactive (two terminals: Isaac without ROS sourced, and a normal ROS terminal):
@@ -232,11 +330,13 @@ Two Isaac Sim 5.1 LiDAR issues are worked around in `hb_sim/scripts/sensors_ros.
 ## Layout
 
 - `forestgen/`: seeded forest plots: terrain with micro-relief; stems (DBH, lean, ellipticity, taper,
-  buttress, bark noise); surface roots; logs; porous shrubs. Writes `trees.csv` (ground truth) and
+  buttress, bark noise); surface roots; logs; porous shrubs; optional regrowth saplings and dead low branches. Writes `trees.csv` (ground truth) and
   `scene.json`. `meshes.py` builds the geometry; the stem mesh is tested to reproduce `trees.csv` at 1.3 m
   within 1 mm.
 - `forest_inventory/`: ROS-free inventory: grid-minimum DTM → 1.2–1.4 m slice → DBSCAN → RANSAC +
-  geometric circle fit → quality gates → stem verification (points at 2–3 m height) → stems.
+  geometric circle fit → quality gates → stem verification (points at 2–3 m height) → stems. Optional
+  real-data checks (local RANSAC sampling, local inlier ratio, multi-slice consistency, inlier band measured
+  on the cloud, verticality filter).
 - `hb_sim/`: Isaac side: HB50 USD and Isaac Lab config (kinematically solved stand pose), forest scene
   builder, sensor simulation with ROS 2 publishing, and the kinematic gaited carrier with its IMU model
   (`carrier.py`, unit-tested by integrating the IMU back to the trajectory).
@@ -252,7 +352,8 @@ Two Isaac Sim 5.1 LiDAR issues are worked around in `hb_sim/scripts/sensors_ros.
 
 ## Limitations
 
-Simulation results here are upper bounds under stated assumptions; see
+Simulation results here are upper bounds under stated assumptions; the LAUT results (M4) show how far: on real
+scans the pipeline loses most stems below 20 cm. See
 [`docs/limitations.md`](docs/limitations.md). In particular: no canopy, clean single-return LiDAR,
 idealised sensor timing and extrinsics, the kinematic carrier's idealised motion in the main M2 batch (the walking-policy runs remove it), and
 Isaac rendering each 10 ms LiDAR slice from a single pose.

@@ -14,19 +14,33 @@ Data lives outside the repo (default `~/datasets/`); only loaders and download n
 - Coordinates: local metres per plot. The PLS origin is the walk start at the plot centre; the TLS origin is
   the first scan position at the plot centre.
 
-Download in a browser (Zenodo refuses scripted downloads without a session). Save into `~/datasets/laut/`:
+Download in a browser (Zenodo refuses scripted downloads without a session) into `~/datasets/laut/`:
+`reference_data.csv`, `PLS_plotwise.csv`, `TLS_plotwise.csv`, `PLS_TLS_overall.csv`, `TLS_clouds.zip`,
+`PLS_clouds.zip`. Then unzip the clouds:
 
-1. `reference_data.csv` (0.4 MB): the field reference
-2. `PLS_plotwise.csv`, `TLS_plotwise.csv`, `PLS_TLS_overall.csv`: the dataset authors' own per-plot results
-   (a published baseline to compare against)
-3. `TLS_clouds.zip` (2.7 GB) first; `PLS_clouds.zip` (12.7 GB) once there is disk space
+```bash
+cd ~/datasets/laut && mkdir -p PLS TLS && unzip -q PLS_clouds.zip -d PLS && unzip -q TLS_clouds.zip -d TLS
+.venv/bin/pip install 'laspy[lazrs]'   # the clouds are LAZ
+```
 
-Check once downloaded, before trusting a loader:
+What the files turned out to hold (checked 2026-12-02):
 
-- the column names in `reference_data.csv` (expected: `plot_id`, `tree_id`, `X`, `Y`, `dbh` in cm, ...);
-- whether reference `X, Y` share the point clouds' local frame (overlay a plot's reference trees on its
-  cloud's 1.3 m slice);
-- whether the clouds are LAS or LAZ (LAZ needs `pip install 'laspy[lazrs]'` in the venv).
+- Clouds: LAZ, one per plot (`PLS/<plot>.laz`, `TLS/<plot>.laz`; TLS has no plots 2, 19, 20), cropped to a
+  42 m square around the plot centre, about 55 M points each (6-35 M after a 2 cm voxel filter).
+- `reference_data.csv`: one row per tree with `plot_id, slope, tree_id, X, Y, tree_spec, dbh` (cm), `h`, `cb`,
+  `scanner`, and the paper's per-tree results `detection_PLS/TLS` (correct / non / false) and DBH estimates
+  `d_circ_*`, `d_circ2_*`, `d_ell_*`, `d_gam_*`, `d_tegam_*` per scanner.
+  - `X, Y` are in the clouds' frame: reference stems overlay the breast-height slice without registration.
+  - Rows with `dbh = NA` are the paper's false detections.
+  - 741 trees have `dbh = 4.0` exactly: small trees whose DBH was not measured. The paper's numbers are for
+    DBH >= 5 cm (its overall PLS detection rate, 93.3 %, is reproduced only with that cut).
+  - `scanner` says which scanner's assessment a tree belongs to (`PLS/TLS`, `PLS`, `TLS`).
+- Plot-wise files: `dr` = detection rate = TP / n_ref, `c` = commission = FP / (TP + FP),
+  `acc` = (TP - FP) / n_ref (all in %), and DBH RMSE / bias per estimator.
+- Measured stem-surface noise (robust sigma of residuals around stems >= 20 cm, plots 1-4): PLS 3.0 cm
+  (the ZEB Horizon spec says +-3 cm), TLS 0.9 cm. The simulated XT32 maps are close to the TLS figure.
+
+Evaluation: `eval/eval_laut.py` (results in `experiments/results/m4/`).
 
 ## Other candidates
 

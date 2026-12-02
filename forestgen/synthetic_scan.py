@@ -8,7 +8,8 @@ path could see:
   - point density that drops with range as (ref_range / d)^2,
   - isotropic Gaussian noise.
 It does not model beam patterns, mixed pixels, multi-return or foliage. Ground, logs and shrubs
-are sampled as clutter without occlusion. Real sensor data comes from Isaac Sim (M0–M2).
+are sampled as clutter without occlusion. Saplings and branches (thin tubes) are sampled on the side facing
+the nearest viewpoint, with the same range falloff as stems but no occlusion. Real sensor data comes from Isaac Sim (M0–M2).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .generator import Forest, stem_center, stem_semi_axes
+from .generator import Forest, branch_axis, sapling_axis, sapling_crown_points, stem_center, stem_semi_axes
 
 
 @dataclass
@@ -34,6 +35,7 @@ class ScanConfig:
     ground_density: float = 30.0
     log_density: float = 300.0
     shrub_density: float = 200.0  # points / m^3
+    sapling_leaf_density: float = 1500.0  # points / m^3 in sapling crowns (dense regrowth foliage)
     range_noise: float = 0.01
     occlusion: bool = True
     seed: int = 0
@@ -153,13 +155,50 @@ def _clutter(forest: Forest, cfg: ScanConfig, rng: np.random.Generator) -> np.nd
     return np.concatenate(parts)
 
 
+def _thin_tubes(forest: Forest, cfg: ScanConfig, vps: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    trees = {t.tree_id: t for t in forest.trees}
+    segs = [(*sapling_axis(sp), sp.diameter / 2) for sp in forest.saplings]
+    segs += [(*branch_axis(b, trees[b.tree_id]), b.diameter / 2) for b in forest.branches]
+    if not segs:
+        return np.empty((0, 3))
+    out = []
+    for p0, p1, r in segs:
+        axis = p1 - p0
+        length = float(np.linalg.norm(axis))
+        d = axis / length
+        ref = np.array([1.0, 0, 0]) if abs(d[0]) < 0.9 else np.array([0, 1.0, 0])
+        e1 = np.cross(d, ref)
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(d, e1)
+        n = max(int(cfg.stem_density * 2 * np.pi * r * length), 3)
+        t, th = rng.uniform(0, 1, n), rng.uniform(0, 2 * np.pi, n)
+        rr = r * (1 - 0.8 * t)  # taper
+        nrm = np.cos(th)[:, None] * e1 + np.sin(th)[:, None] * e2
+        P = p0 + t[:, None] * axis + rr[:, None] * nrm
+        dv = vps[None, :, :] - P[:, None, :]
+        dist = np.linalg.norm(dv, axis=2)
+        k = dist.argmin(axis=1)
+        dmin = dist[np.arange(n), k]
+        facing = np.einsum("nk,nk->n", dv[np.arange(n), k], nrm) > 0
+        keep = facing & (dmin < cfg.max_range) & (rng.uniform(size=n) < np.minimum(1.0, (cfg.ref_range / np.maximum(dmin, 1e-6)) ** 2))
+        out.append(P[keep])
+    for sp in forest.saplings:
+        if sp.crown_radius <= 0:
+            continue
+        vol = 4.0 / 3.0 * np.pi * sp.crown_radius**2 * (sp.height - sp.crown_base) / 2.0
+        n = max(int(cfg.sapling_leaf_density * vol), 5)
+        u = rng.uniform(-1, 1, (3 * n, 3))
+        out.append(sapling_crown_points(sp, u[np.linalg.norm(u, axis=1) <= 1.0][:n]))
+    return np.concatenate(out)
+
+
 def simulate_scan(forest: Forest, cfg: ScanConfig | None = None, viewpoints: np.ndarray | None = None) -> np.ndarray:
     """Return an (N, 3) float32 point cloud of the plot in world coordinates."""
     cfg = cfg or ScanConfig()
     rng = np.random.default_rng(cfg.seed)
     vps = serpentine_path(forest, cfg) if viewpoints is None else np.asarray(viewpoints, dtype=float)
     stems = _visible_stem_points(forest, cfg, vps, rng) if forest.trees else np.empty((0, 3))
-    pts = np.concatenate([stems, _clutter(forest, cfg, rng)])
+    pts = np.concatenate([stems, _clutter(forest, cfg, rng), _thin_tubes(forest, cfg, vps, rng)])
     if cfg.range_noise > 0:
         pts = pts + rng.normal(0.0, cfg.range_noise, pts.shape)
     return pts.astype(np.float32)

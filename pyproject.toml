@@ -15,7 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
-las = ["laspy>=2.4"]
+las = ["laspy[lazrs]>=2.4"]
 o3d = ["open3d>=0.17"]
 
 [tool.setuptools]

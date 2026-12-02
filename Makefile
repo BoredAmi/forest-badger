@@ -4,7 +4,7 @@ PY := env -u PYTHONPATH PYTHONPATH=. $(PYBIN)
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD := 1
 
 .PHONY: test synthetic synthetic-noise world hb50-usd stand-test sensors sensors-bench forest-usd rviz \
-        venv fast-lio m2-run m2-batch m2-policy m2-summary pose-sensitivity
+        venv fast-lio m2-run m2-batch m2-policy m2-summary pose-sensitivity m4-laut m4-clutter
 
 # --- ROS terminal (system Humble sourced, NOT the Isaac env) ---
 rviz:
@@ -54,6 +54,23 @@ m2-summary:
 # needs a run kept with KEEP_BAG=1: make pose-sensitivity RUN=experiments/results/m2/pilot
 pose-sensitivity:
 	$(PY) eval/pose_sensitivity.py --run $(RUN) --out experiments/results/m3/pose_sensitivity_$(notdir $(RUN)).json
+
+# real scans (M4): LAUT unzipped in ~/datasets/laut (see datasets/README.md); resumes, skips plots already scored
+LAUT := experiments/results/m4
+m4-laut:
+	mkdir -p $(LAUT)
+	$(PY) eval/eval_laut.py --scanner PLS --out $(LAUT)/laut_pls.json | tee $(LAUT)/laut_pls.log
+	$(PY) eval/eval_laut.py --scanner TLS --out $(LAUT)/laut_tls.json | tee $(LAUT)/laut_tls.log
+	$(PY) eval/eval_laut.py --scanner PLS --config sim --out $(LAUT)/laut_pls_simcfg.json | tee $(LAUT)/laut_pls_simcfg.log
+	$(PY) eval/eval_laut.py --scanner PLS --config simtuned --out $(LAUT)/laut_pls_simtuned.json | tee $(LAUT)/laut_pls_simtuned.log
+	$(PY) eval/eval_laut.py --scanner TLS --config simtuned --out $(LAUT)/laut_tls_simtuned.json | tee $(LAUT)/laut_tls_simtuned.log
+	$(PY) eval/make_figures.py m4 $(LAUT) docs/figures/
+
+m4-clutter:
+	mkdir -p $(LAUT)
+	$(PY) eval/clutter_study.py --out $(LAUT)/clutter_study.json | tee $(LAUT)/clutter_study.log
+	$(PY) eval/clutter_study.py --laut-dbh --out $(LAUT)/clutter_study_lautdbh.json | tee $(LAUT)/clutter_study_lautdbh.log
+	$(PY) eval/clutter_study.py --gate-grid --out $(LAUT)/clutter_gate_grid.json | tee $(LAUT)/clutter_gate_grid.log
 
 # --- plain Python targets ---
 

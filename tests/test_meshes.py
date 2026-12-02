@@ -84,3 +84,27 @@ def test_shrub_spheres_stay_inside_their_shrub(forest):
         z0 = forest.terrain.height(s.x, s.y) + s.height / 2
         u = np.column_stack([(c[:, 0] - s.x) / s.radius, (c[:, 1] - s.y) / s.radius, (c[:, 2] - z0) / (s.height / 2)])
         assert np.linalg.norm(u, axis=1).max() <= 1.0 + 1e-9
+
+
+def test_thin_tube_is_closed_and_spans_its_axis():
+    from forestgen.meshes import thin_tube
+
+    p0, p1 = np.array([0.0, 0.0, 0.0]), np.array([0.3, 0.1, 1.0])
+    v, f = thin_tube(p0, p1, 0.02, 0.005)
+    # every edge shared by exactly two triangles -> watertight
+    edges = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    assert np.all(counts == 2)
+    d = (p1 - p0) / np.linalg.norm(p1 - p0)
+    s = (v - p0) @ d
+    assert abs(s.min()) < 1e-9 and abs(s.max() - np.linalg.norm(p1 - p0)) < 1e-9
+
+
+def test_clutter_meshes_and_leaves_are_generated():
+    from forestgen import ForestConfig, generate_forest
+
+    f = generate_forest(ForestConfig(seed=3, size_x=15, size_y=15, saplings_per_ha=3000, branches_per_tree=2))
+    m = forest_meshes(f)
+    assert len(m["saplings"]) == len(f.saplings) and len(m["branches"]) == len(f.branches)
+    plain = forest_meshes(generate_forest(ForestConfig(seed=3, size_x=15, size_y=15)))
+    assert len(m["shrub_spheres"][0]) > len(plain["shrub_spheres"][0])  # sapling crowns add leaves

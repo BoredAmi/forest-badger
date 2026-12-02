@@ -4,8 +4,9 @@ Geometry comes from forestgen.meshes (pure numpy, unit-tested against trees.csv)
 converts it to USD and adds physics:
 - terrain: triangle mesh, exact static collider;
 - stems, roots, logs: meshes with convex-hull static colliders (obstacles for the robot);
-- shrubs: one PointInstancer of small spheres, visual only, so the LiDAR sees porous undergrowth
-  but the robot can push through it.
+- shrubs and sapling crowns: one PointInstancer of small spheres, visual only, so the LiDAR sees porous
+  undergrowth but the robot can push through it;
+- sapling stems and low dead branches (thin tubes): visual only, as clutter for the LiDAR.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ COLORS = {
     "roots": (0.33, 0.24, 0.16),
     "logs": (0.42, 0.33, 0.24),
     "shrubs": (0.20, 0.35, 0.15),
+    "saplings": (0.38, 0.30, 0.22),
+    "branches": (0.30, 0.24, 0.18),
 }
 
 
@@ -48,6 +51,12 @@ def build_forest(stage, forest: Forest, root: str = "/World/forest") -> dict:
         for i, (v, f) in enumerate(geo[group]):
             _mesh_prim(stage, f"{root}/{group}/{prefix}_{i:04d}", v, f, COLORS[group], UsdPhysics.Tokens.convexHull)
 
+    for group, prefix in (("saplings", "sapling"), ("branches", "branch")):
+        if geo[group]:
+            UsdGeom.Xform.Define(stage, f"{root}/{group}")
+            for i, (v, f) in enumerate(geo[group]):
+                _mesh_prim(stage, f"{root}/{group}/{prefix}_{i:05d}", v, f, COLORS[group], None)
+
     centres, radii = geo["shrub_spheres"]
     if len(centres):
         inst = UsdGeom.PointInstancer.Define(stage, f"{root}/shrubs")
@@ -64,8 +73,10 @@ def build_forest(stage, forest: Forest, root: str = "/World/forest") -> dict:
         "roots": len(geo["roots"]),
         "logs": len(geo["logs"]),
         "shrub_leaves": int(len(centres)),
+        "saplings": len(geo["saplings"]),
+        "branches": len(geo["branches"]),
         "terrain_triangles": int(len(geo["terrain"][1])),
-        "triangles_total": int(sum(len(f) for g in ("stems", "roots", "logs") for _, f in geo[g]) + len(geo["terrain"][1])),
+        "triangles_total": int(sum(len(f) for g in ("stems", "roots", "logs", "saplings", "branches") for _, f in geo[g]) + len(geo["terrain"][1])),
     }
 
 

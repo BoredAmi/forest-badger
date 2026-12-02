@@ -47,6 +47,14 @@ class ForestConfig:
     microrelief_amp: float = 0.04  # m, short-wavelength (1-3 m) ground bumps; stream k=3
     max_roots_per_tree: int = 6  # surface roots (obstacles for the robot); stream k=1; 0 disables
     bark_noise_std: float = 0.003  # m, radial bark roughness on stem meshes; stream k=2 (per tree)
+    # Breast-height clutter (M4 follow-up: on real scans this, not DBH, broke the inventory). Off by default.
+    # Saplings: thin stems below the 5 cm inventory threshold, in clumps, a share of them around trees
+    # (regrowth under the canopy); stream k=5. Not in trees.csv: they are clutter, not inventory targets.
+    saplings_per_ha: float = 0.0
+    sapling_clump_size: float = 12.0  # mean saplings per clump
+    sapling_near_tree_frac: float = 0.5  # share of clumps centred 0.3-1.5 m from a tree
+    # Low dead branches on stems, 0.8-3 m above the base; mean count per tree (Poisson); stream k=6.
+    branches_per_tree: float = 0.0
 
 
 @dataclass
@@ -94,6 +102,31 @@ class Root:
 
 
 @dataclass
+class Sapling:
+    x: float
+    y: float
+    z_base: float
+    diameter: float  # at 1.3 m
+    height: float
+    lean_deg: float
+    lean_azimuth_deg: float
+    crown_base: float = 0.0  # m above the base where the leafy crown starts
+    crown_radius: float = 0.0  # m; the crown is an ellipsoid from crown_base to the tip
+
+
+@dataclass
+class Branch:
+    """Dead branch: from the stem surface at height h (above the stem base), straight, tapering to a tip."""
+
+    tree_id: int
+    h: float
+    azimuth_deg: float
+    elevation_deg: float  # above horizontal
+    length: float
+    diameter: float  # at the stem
+
+
+@dataclass
 class Forest:
     config: ForestConfig
     terrain: Terrain
@@ -101,6 +134,8 @@ class Forest:
     logs: list[Log] = field(default_factory=list)
     shrubs: list[Shrub] = field(default_factory=list)
     roots: list[Root] = field(default_factory=list)
+    saplings: list[Sapling] = field(default_factory=list)
+    branches: list[Branch] = field(default_factory=list)
 
     def save(self, out_dir: str | Path) -> None:
         out = Path(out_dir)
@@ -117,6 +152,8 @@ class Forest:
             "logs": [asdict(lg) for lg in self.logs],
             "shrubs": [asdict(s) for s in self.shrubs],
             "roots": [asdict(r) for r in self.roots],
+            "saplings": [asdict(sp) for sp in self.saplings],
+            "branches": [asdict(b) for b in self.branches],
         }
         (out / "scene.json").write_text(json.dumps(scene, indent=2))
 
@@ -135,6 +172,8 @@ class Forest:
             logs=[Log(**d) for d in scene["logs"]],
             shrubs=[Shrub(**d) for d in scene["shrubs"]],
             roots=[Root(**d) for d in scene.get("roots", [])],
+            saplings=[Sapling(**d) for d in scene.get("saplings", [])],
+            branches=[Branch(**d) for d in scene.get("branches", [])],
         )
 
 
@@ -261,4 +300,68 @@ def generate_forest(cfg: ForestConfig) -> Forest:
                         diameter=float(rr.uniform(0.25, 0.4) * t.dbh),
                     )
                 )
-    return Forest(config=cfg, terrain=terrain, trees=trees, logs=logs, shrubs=shrubs, roots=roots)
+    saplings = _saplings(cfg, terrain, trees, area_ha) if cfg.saplings_per_ha > 0 else []
+    branches = _branches(cfg, trees) if cfg.branches_per_tree > 0 else []
+    return Forest(config=cfg, terrain=terrain, trees=trees, logs=logs, shrubs=shrubs, roots=roots, saplings=saplings, branches=branches)
+
+
+def _saplings(cfg: ForestConfig, terrain: Terrain, trees: list[Tree], area_ha: float) -> list[Sapling]:
+    rng = np.random.default_rng([cfg.seed, 5])
+    n_clumps = int(round(cfg.saplings_per_ha * area_ha / cfg.sapling_clump_size))
+    txy = np.array([[t.x, t.y] for t in trees]).reshape(-1, 2)
+    tr = np.array([t.dbh / 2 for t in trees])
+    out = []
+    for _ in range(n_clumps):
+        if len(trees) and rng.uniform() < cfg.sapling_near_tree_frac:
+            t = trees[int(rng.integers(len(trees)))]
+            a, d = rng.uniform(0, 2 * np.pi), t.dbh / 2 + rng.uniform(0.3, 1.5)
+            c = np.array([t.x + d * np.cos(a), t.y + d * np.sin(a)])
+        else:
+            c = rng.uniform([0, 0], [cfg.size_x, cfg.size_y])
+        spread = rng.uniform(0.3, 1.2)
+        for _ in range(max(1, rng.poisson(cfg.sapling_clump_size))):
+            p = c + rng.normal(0, spread, 2)
+            diam = float(rng.uniform(0.01, 0.04))
+            if len(txy) and np.min(np.hypot(*(txy - p).T) - tr) < diam / 2 + 0.03:
+                continue  # not inside or touching a stem
+            h = float(rng.uniform(1.5, 5.0))
+            out.append(Sapling(x=float(p[0]), y=float(p[1]), z_base=float(terrain.height(p[0], p[1])), diameter=diam,
+                               height=h, lean_deg=float(rng.uniform(0, 12)), lean_azimuth_deg=float(rng.uniform(0, 360)),
+                               crown_base=float(rng.uniform(0.2, 0.5) * h), crown_radius=float(rng.uniform(0.2, 0.6))))  # fmt: skip
+    return out
+
+
+def _branches(cfg: ForestConfig, trees: list[Tree]) -> list[Branch]:
+    rng = np.random.default_rng([cfg.seed, 6])
+    out = []
+    for t in trees:
+        for _ in range(rng.poisson(cfg.branches_per_tree)):
+            out.append(Branch(tree_id=t.tree_id, h=float(rng.uniform(0.8, min(3.0, 0.5 * t.height))),
+                              azimuth_deg=float(rng.uniform(0, 360)), elevation_deg=float(rng.uniform(-10, 45)),
+                              length=float(rng.uniform(0.3, 1.5)), diameter=float(rng.uniform(0.01, 0.04))))  # fmt: skip
+    return out
+
+
+def sapling_axis(sp: Sapling) -> tuple[np.ndarray, np.ndarray]:
+    """Base and tip of a sapling (straight, leaning)."""
+    lean, az = np.deg2rad(sp.lean_deg), np.deg2rad(sp.lean_azimuth_deg)
+    base = np.array([sp.x, sp.y, sp.z_base])
+    return base, base + sp.height * np.array([np.sin(lean) * np.cos(az), np.sin(lean) * np.sin(az), np.cos(lean)])
+
+
+def sapling_crown_points(sp: Sapling, u: np.ndarray) -> np.ndarray:
+    """Map points u in the unit ball (K,3) into the sapling's crown ellipsoid (around its leaning axis)."""
+    base, tip = sapling_axis(sp)
+    lo = base + (tip - base) * sp.crown_base / sp.height
+    centre, half = (lo + tip) / 2, np.linalg.norm(tip - lo) / 2
+    return centre + np.column_stack([sp.crown_radius * u[:, 0], sp.crown_radius * u[:, 1], half * u[:, 2]])
+
+
+def branch_axis(b: Branch, tree: Tree) -> tuple[np.ndarray, np.ndarray]:
+    """Start (at the stem surface) and tip of a branch."""
+    cx, cy = stem_center(tree, b.h)
+    a, bb = stem_semi_axes(tree, b.h)
+    az, el = np.deg2rad(b.azimuth_deg), np.deg2rad(b.elevation_deg)
+    d = np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
+    start = np.array([float(cx), float(cy), tree.z_base + b.h]) + 0.9 * float(min(a, bb)) * np.array([np.cos(az), np.sin(az), 0.0])
+    return start, start + b.length * d

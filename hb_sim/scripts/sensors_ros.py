@@ -41,6 +41,8 @@ parser.add_argument("--forest", type=Path, help="forestgen output dir (trees.csv
 parser.add_argument("--seed", type=int, default=1)
 parser.add_argument("--density", type=float, default=200.0, help="stems/ha when generating (200/ha on 50x50 m = 50 stems)")
 parser.add_argument("--size", type=float, default=50.0)
+parser.add_argument("--saplings-per-ha", type=float, default=0.0, help="leafy regrowth clutter when generating (M4 follow-up)")
+parser.add_argument("--branches-per-tree", type=float, default=0.0, help="low dead branches per stem when generating")
 parser.add_argument("--seconds", type=float, default=None,
                     help="sim seconds to run (0 = until the window is closed); default 30, or the full path with --carrier")  # fmt: skip
 parser.add_argument("--physics-dt", type=float, default=None,
@@ -248,7 +250,8 @@ def main() -> None:
         forest = Forest.load(args.forest)
         tag = args.forest.name
     else:
-        forest = generate_forest(ForestConfig(seed=args.seed, density_per_ha=args.density, size_x=args.size, size_y=args.size))
+        forest = generate_forest(ForestConfig(seed=args.seed, density_per_ha=args.density, size_x=args.size, size_y=args.size,
+                                 saplings_per_ha=args.saplings_per_ha, branches_per_tree=args.branches_per_tree))
         tag = f"forest_s{args.seed}_d{int(args.density)}"
         forest.save(args.out / tag)
     traj = None

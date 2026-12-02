@@ -36,6 +36,16 @@ def load_points(path: str | Path) -> np.ndarray:
     return np.asarray(pts, dtype=float)[:, :3]
 
 
+def voxel_downsample(points: np.ndarray, voxel: float) -> np.ndarray:
+    """Keep the first point in each voxel (original coordinates, no snapping to voxel centres)."""
+    if voxel <= 0 or not len(points):
+        return points
+    k = np.floor((points - points.min(axis=0)) / voxel).astype(np.int64)
+    span = k.max(axis=0) + 1
+    _, idx = np.unique((k[:, 0] * span[1] + k[:, 1]) * span[2] + k[:, 2], return_index=True)
+    return points[np.sort(idx)]
+
+
 def _is_numeric(line: str, delim) -> bool:
     try:
         [float(v) for v in line.strip().split(delim)[:3]]

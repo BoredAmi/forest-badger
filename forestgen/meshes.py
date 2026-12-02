@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .generator import BREAST_HEIGHT, Forest, Log, Root, Shrub, Tree, stem_center, stem_semi_axes
+from .generator import BREAST_HEIGHT, Forest, Log, Root, Shrub, Tree, branch_axis, sapling_axis, sapling_crown_points, stem_center, stem_semi_axes
 from .terrain import Terrain
 
 BURY = 0.3  # m of stem/log below ground, so slopes and micro-relief never show a gap
@@ -104,6 +104,21 @@ def _swept_tube(centres: np.ndarray, radii: np.ndarray, direction: np.ndarray, n
     return verts, faces.astype(np.int32)
 
 
+def thin_tube(p0: np.ndarray, p1: np.ndarray, r0: float, r1: float, n_seg: int = 8) -> Mesh:
+    """Straight tapered tube between two points, any direction (saplings, branches); closed ends."""
+    d = np.asarray(p1, float) - np.asarray(p0, float)
+    d /= np.linalg.norm(d)
+    ref = np.array([1.0, 0.0, 0.0]) if abs(d[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    side = np.cross(d, ref)
+    side /= np.linalg.norm(side)
+    up = np.cross(d, side)
+    ang = 2 * np.pi * np.arange(n_seg) / n_seg
+    ring = np.cos(ang)[:, None] * side + np.sin(ang)[:, None] * up
+    verts = np.vstack([p0 + r0 * ring, p1 + r1 * ring, p0, p1])
+    faces = np.concatenate([_tube_faces(2, n_seg), _cap(0, n_seg, 2 * n_seg, flip=True), _cap(n_seg, n_seg, 2 * n_seg + 1, flip=False)])
+    return verts, faces.astype(np.int32)
+
+
 def root_mesh(root: Root, tree: Tree, terrain: Terrain, n_rings: int = 8, n_seg: int = 10) -> Mesh:
     """Root from just inside the stem at the root collar out to its tip, ~40 % exposed above ground."""
     az = np.deg2rad(root.azimuth_deg)
@@ -143,6 +158,16 @@ def shrub_spheres(shrub: Shrub, terrain: Terrain, seed: int, index: int) -> tupl
     return centres, radii
 
 
+def sapling_leaves(sapling, seed: int, index: int) -> tuple[np.ndarray, np.ndarray]:
+    """Leafy crown of a sapling as small spheres (centres (K,3), radii (K,)), porous like the shrubs."""
+    rng = np.random.default_rng([seed, 7, index])
+    vol = 4.0 / 3.0 * np.pi * sapling.crown_radius**2 * (sapling.height - sapling.crown_base) / 2.0
+    k = int(np.clip(150 * vol, 6, 120))
+    u = rng.uniform(-1, 1, (4 * k, 3))
+    u = u[np.linalg.norm(u, axis=1) <= 1.0][:k]
+    return sapling_crown_points(sapling, u), rng.uniform(0.02, 0.05, len(u))
+
+
 def terrain_mesh(forest: Forest, margin: float = 5.0, grid: float = 0.25) -> Mesh:
     c = forest.config
     xs = np.arange(-margin, c.size_x + margin + 1e-9, grid)
@@ -158,7 +183,7 @@ def terrain_mesh(forest: Forest, margin: float = 5.0, grid: float = 0.25) -> Mes
 
 def forest_meshes(forest: Forest) -> dict:
     """All geometry of a plot: {'terrain': Mesh, 'stems': [Mesh], 'roots': [Mesh], 'logs': [Mesh],
-    'shrub_spheres': (centres, radii)}. Deterministic for a given Forest."""
+    'shrub_spheres': (centres, radii), 'saplings': [Mesh], 'branches': [Mesh]}. Deterministic for a given Forest."""
     cfg = forest.config
     trees = {t.tree_id: t for t in forest.trees}
     sc, sr = [], []
@@ -166,10 +191,17 @@ def forest_meshes(forest: Forest) -> dict:
         c, r = shrub_spheres(s, forest.terrain, cfg.seed, i)
         sc.append(c)
         sr.append(r)
+    for i, sp in enumerate(forest.saplings):  # sapling crowns join the shrub leaves (same instancer in Isaac)
+        if sp.crown_radius > 0:
+            c, r = sapling_leaves(sp, cfg.seed, i)
+            sc.append(c)
+            sr.append(r)
     return {
         "terrain": terrain_mesh(forest),
         "stems": [stem_mesh(t, cfg.bark_noise_std, cfg.seed) for t in forest.trees],
         "roots": [root_mesh(r, trees[r.tree_id], forest.terrain) for r in forest.roots],
         "logs": [log_mesh(lg, forest.terrain) for lg in forest.logs],
         "shrub_spheres": (np.concatenate(sc) if sc else np.empty((0, 3)), np.concatenate(sr) if sr else np.empty(0)),
+        "saplings": [thin_tube(*sapling_axis(sp), sp.diameter / 2 * 1.1, 0.004) for sp in forest.saplings],
+        "branches": [thin_tube(*branch_axis(b, trees[b.tree_id]), b.diameter / 2, 0.003, n_seg=6) for b in forest.branches],
     }

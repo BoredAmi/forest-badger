@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.optimize import least_squares
+from scipy.spatial import cKDTree
 
 
 @dataclass
@@ -59,15 +60,29 @@ def fit_circle_ransac(
     r_bounds: tuple[float, float] = (0.03, 0.6),
     iterations: int = 300,
     seed: int = 0,
+    sample_radius: float = 0.0,
 ) -> CircleFit | None:
-    """RANSAC on 3-point circles, then geometric refinement on the best inlier set."""
+    """RANSAC on 3-point circles, then geometric refinement on the best inlier set.
+
+    sample_radius > 0 draws the 2nd and 3rd points among the neighbours (within sample_radius) of the 1st, so
+    that a stem that holds only a small share of a cluttered cluster still gets sampled; 0 samples the whole set.
+    """
     n = len(xy)
     if n < 5:
         return None
     rng = np.random.default_rng(seed)
+    tree = cKDTree(xy) if sample_radius > 0 else None
     best_inl = None
     for _ in range(iterations):
-        c = _circle_from_3(xy[rng.choice(n, 3, replace=False)])
+        if tree is None:
+            sample = rng.choice(n, 3, replace=False)
+        else:
+            i = int(rng.integers(n))
+            nb = tree.query_ball_point(xy[i], sample_radius)
+            if len(nb) < 3:
+                continue
+            sample = rng.choice(nb, 3, replace=False)
+        c = _circle_from_3(xy[sample])
         if c is None or not (r_bounds[0] <= c[2] <= r_bounds[1]):
             continue
         inl = np.abs(np.hypot(xy[:, 0] - c[0], xy[:, 1] - c[1]) - c[2]) < inlier_thresh
@@ -88,10 +103,16 @@ def fit_circle_ransac(
     return CircleFit(cx, cy, r, rmse, float(inl.mean()), int(inl.sum()))
 
 
-def arc_coverage_deg(xy: np.ndarray, cx: float, cy: float) -> float:
-    """Angular span of points around the centre: 360 minus the largest empty gap."""
+def arc_coverage_deg(xy: np.ndarray, cx: float, cy: float, bins: int = 0) -> float:
+    """Angular span of points around the centre: 360 minus the largest empty gap.
+
+    bins > 0 instead returns the occupied share of the circumference (360 * occupied bins / bins). A circle
+    strung through separate clumps of clutter has a long span but few occupied bins; a stem has both."""
     if len(xy) < 2:
         return 0.0
+    if bins > 0:
+        b = ((np.arctan2(xy[:, 1] - cy, xy[:, 0] - cx) + np.pi) / (2 * np.pi) * bins).astype(int) % bins
+        return 360.0 * len(np.unique(b)) / bins
     a = np.sort(np.arctan2(xy[:, 1] - cy, xy[:, 0] - cx))
     gaps = np.diff(np.concatenate([a, [a[0] + 2.0 * np.pi]]))
     return float(np.degrees(2.0 * np.pi - gaps.max()))

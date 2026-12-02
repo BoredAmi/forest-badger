@@ -8,6 +8,10 @@ to separate DTM error from the rest. Scores are reported for
   all       every stem in the plot
   reachable stems within --reach m of the driven path (what the sensor could have seen well)
 Estimates are restricted to the same region as the ground truth they are compared with.
+
+--preset real|simtuned applies the cluttered-cloud options from eval/eval_laut.py (local RANSAC, local inlier
+ratio, multi-slice consistency) with the inlier band measured on the map (band_from_cloud: about 1.6 cm, so the
+2 cm floor, on ground-truth-pose maps and 3 cm on FAST-LIO2 maps); r_min stays as given.
 """
 
 from __future__ import annotations
@@ -16,12 +20,13 @@ import argparse
 import json
 import sys
 import time
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from forest_inventory import InventoryConfig, inventory_metrics, run_inventory  # noqa: E402
 from forest_inventory.evaluation import metrics_markdown  # noqa: E402
@@ -71,17 +76,24 @@ def main(argv=None) -> None:
     p.add_argument("--traj", type=Path, required=True, help="ground-truth TUM trajectory (defines 'reachable')")
     p.add_argument("--reach", type=float, default=8.0)
     p.add_argument("--true-dtm", action="store_true")
+    p.add_argument("--preset", choices=["sim", "real", "simtuned"], default="sim")
     for f in fields(InventoryConfig):
+        if isinstance(f.default, tuple):
+            continue
         p.add_argument("--" + f.name.replace("_", "-"), type=type(f.default), default=f.default)
     p.add_argument("--out", type=Path)
     a = p.parse_args(argv)
 
-    cfg = InventoryConfig(**{f.name: getattr(a, f.name) for f in fields(InventoryConfig)})
+    cfg = InventoryConfig(**{f.name: getattr(a, f.name) for f in fields(InventoryConfig) if hasattr(a, f.name)})
+    if a.preset != "sim":
+        from eval_laut import CONFIGS  # noqa: PLC0415
+
+        cfg = replace(CONFIGS[a.preset]("TLS"), r_min=cfg.r_min, seed=cfg.seed, band_from_cloud=True)
     forest = Forest.load(a.forest)
     pts = load_points(a.map)
     traj_xy = np.loadtxt(a.traj)[:, 1:3]
     stems, res = evaluate(pts, forest, traj_xy, a.reach, cfg, true_dtm(forest) if a.true_dtm else None)
-    res.update(map=str(a.map), true_dtm=a.true_dtm, reach_m=a.reach, config=asdict(cfg))
+    res.update(map=str(a.map), preset=a.preset, true_dtm=a.true_dtm, reach_m=a.reach, config=asdict(cfg))
     print(f"### {a.map.name}{' (true DTM)' if a.true_dtm else ''}: {len(pts)} pts, {res['runtime_s']:.1f} s")
     print(metrics_markdown(res["reachable"], title=f"reachable (<= {a.reach:g} m)"))
     print(f"all stems in plot: recall {res['all']['recall']:.3f}, precision {res['all']['precision']:.3f}")

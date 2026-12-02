@@ -33,3 +33,22 @@ def test_ransac_rejects_outliers():
 def test_arc_coverage():
     xy = circle_pts(0, 0, 1, 90, n=500)
     assert 85 < arc_coverage_deg(xy, 0, 0) <= 90
+
+
+def test_arc_bins_see_gaps_between_clumps():
+    # three tight clumps spread round a circle: a long span, but little of the circumference is hit
+    xy = np.vstack([circle_pts(0, 0, 0.4, 8, n=60, seed=s) @ np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]]).T
+                    for s, t in enumerate(np.deg2rad([0, 120, 240]))])  # fmt: skip
+    assert arc_coverage_deg(xy, 0, 0) > 200
+    assert arc_coverage_deg(xy, 0, 0, bins=36) <= 60
+    ring = circle_pts(0, 0, 0.4, 360, n=500)
+    assert arc_coverage_deg(ring, 0, 0, bins=36) == 360
+
+
+def test_local_sampling_finds_a_stem_that_is_a_small_share_of_the_cluster():
+    rng = np.random.default_rng(5)
+    stem = circle_pts(0, 0, 0.08, 360, n=150, noise=0.003)
+    clutter = rng.uniform(-1.5, 1.5, (1350, 2))  # 90 % of the points
+    xy = np.vstack([stem, clutter])
+    fit = fit_circle_ransac(xy, 0.01, (0.025, 0.6), iterations=300, seed=0, sample_radius=0.3)
+    assert fit is not None and abs(fit.r - 0.08) < 0.01 and np.hypot(fit.cx, fit.cy) < 0.02

@@ -26,6 +26,8 @@ parser.add_argument("--forest", type=Path, help="existing forestgen dir; generat
 parser.add_argument("--seed", type=int, default=1)
 parser.add_argument("--density", type=float, default=500.0)
 parser.add_argument("--size", type=float, default=50.0)
+parser.add_argument("--saplings-per-ha", type=float, default=0.0, help="leafy regrowth clutter when generating (M4 follow-up)")
+parser.add_argument("--branches-per-tree", type=float, default=0.0, help="low dead branches per stem when generating")
 parser.add_argument("--out", type=Path, default=REPO / "experiments" / "results" / "forests")
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
@@ -42,7 +44,8 @@ def main() -> None:
     if args.forest:
         out, forest = args.forest, Forest.load(args.forest)
     else:
-        forest = generate_forest(ForestConfig(seed=args.seed, density_per_ha=args.density, size_x=args.size, size_y=args.size))
+        forest = generate_forest(ForestConfig(seed=args.seed, density_per_ha=args.density, size_x=args.size, size_y=args.size,
+                                 saplings_per_ha=args.saplings_per_ha, branches_per_tree=args.branches_per_tree))
         out = args.out / f"forest_s{args.seed}_d{int(args.density)}"
         forest.save(out)
     stage = Usd.Stage.CreateInMemory()
