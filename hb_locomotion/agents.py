@@ -54,3 +54,8 @@ class HB50FlatTurnPPORunnerCfg(HB50FlatPPORunnerCfg):
 @configclass
 class HB50ForestTurnPPORunnerCfg(HB50ForestPPORunnerCfg):
     experiment_name = "hb50_forest_turn"
+
+
+@configclass
+class HB50ForestGaitPPORunnerCfg(HB50ForestPPORunnerCfg):
+    experiment_name = "hb50_forest_gait"

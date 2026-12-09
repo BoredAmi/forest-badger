@@ -58,7 +58,17 @@ if [ ! -f "$RUN/fast_lio.tum" ]; then
     # replay at ~1x sim time: the bag was recorded at the sim's real-time factor (often < 1 when the GPU is shared)
     RATE=$("$VPY" -c "import json; r=json.load(open('$RUN/sim_result.json'))['realtime_factor']; print(round(min(2.5, max(1.0, 1/r)), 2))" 2>/dev/null || echo 1.0)
     log "replaying at ${RATE}x"
-    ros_env ros2 bag play "$RUN/bag" --rate "$RATE" --topics /points /imu > "$RUN/fast_lio_play.log" 2>&1
+    # FASTLIO_START_SIM (sim s): start the replay at this sim time. FAST-LIO2 takes its gravity direction and gyro
+    # bias from the first IMU samples and assumes the robot is still; a walking-policy run spawns the robot slightly
+    # above the ground, and it drops and pitches by ~9 deg in the first 0.5 s before standing still until t = 2 s.
+    OFFSET=0
+    if [ -n "${FASTLIO_START_SIM:-}" ]; then
+        STAMP=$("$VPY" -c "import json; print(json.load(open('$RUN/sim_result.json')).get('stamp_offset_s', 1000.0) + $FASTLIO_START_SIM)")
+        OFFSET=$("$VPY" "$REPO/mapping/bag_tools.py" play-offset "$RUN/bag" /imu "$STAMP")
+        log "starting the replay at sim t = ${FASTLIO_START_SIM} s (bag offset ${OFFSET} s)"
+    fi
+    ros_env ros2 bag play "$RUN/bag" --rate "$RATE" --topics /points /imu --start-offset "$OFFSET" \
+        > "$RUN/fast_lio_play.log" 2>&1
     sleep 3
     kill -INT $FR; wait $FR || true
     kill -INT $FL 2>/dev/null; wait $FL || true

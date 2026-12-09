@@ -4,7 +4,7 @@ PY := env -u PYTHONPATH PYTHONPATH=. $(PYBIN)
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD := 1
 
 .PHONY: test synthetic synthetic-noise world hb50-usd stand-test sensors sensors-bench forest-usd rviz \
-        venv fast-lio m2-run m2-batch m2-policy m2-summary pose-sensitivity m4-laut m4-clutter
+        venv fast-lio m2-run m2-batch m2-policy m2-summary pose-sensitivity m4-laut m4-clutter demo-video m2-policy-init
 
 # --- ROS terminal (system Humble sourced, NOT the Isaac env) ---
 rviz:
@@ -48,6 +48,10 @@ m2-batch:
 m2-policy:
 	RUN_DIR=$(CURDIR)/experiments/results/m2/s$(SEED)_d$(DENSITY)_policy bash mapping/run_m2.sh $(SEED) $(DENSITY) --policy $(abspath $(POLICY))
 
+m2-policy-init:  # all six policy plots with FAST-LIO2 started after the robot settles (sim t = 1 s), ~8 h
+	bash mapping/run_policy_init_batch.sh | tee -a experiments/results/m2/policy_init_batch.log
+	$(PY) eval/compare_fastlio_init.py | tee experiments/results/m2/fastlio_init_compare.md
+
 m2-summary:
 	$(PY) eval/summarize_m2.py
 
@@ -64,6 +68,8 @@ m4-laut:
 	$(PY) eval/eval_laut.py --scanner PLS --config sim --out $(LAUT)/laut_pls_simcfg.json | tee $(LAUT)/laut_pls_simcfg.log
 	$(PY) eval/eval_laut.py --scanner PLS --config simtuned --out $(LAUT)/laut_pls_simtuned.json | tee $(LAUT)/laut_pls_simtuned.log
 	$(PY) eval/eval_laut.py --scanner TLS --config simtuned --out $(LAUT)/laut_tls_simtuned.json | tee $(LAUT)/laut_tls_simtuned.log
+	$(PY) eval/eval_laut.py --scanner PLS --config simfloor --out $(LAUT)/laut_pls_simfloor.json | tee $(LAUT)/laut_pls_simfloor.log
+	$(PY) eval/eval_laut.py --scanner TLS --config simfloor --out $(LAUT)/laut_tls_simfloor.json | tee $(LAUT)/laut_tls_simfloor.log
 	$(PY) eval/make_figures.py m4 $(LAUT) docs/figures/
 
 m4-clutter:
@@ -71,6 +77,7 @@ m4-clutter:
 	$(PY) eval/clutter_study.py --out $(LAUT)/clutter_study.json | tee $(LAUT)/clutter_study.log
 	$(PY) eval/clutter_study.py --laut-dbh --out $(LAUT)/clutter_study_lautdbh.json | tee $(LAUT)/clutter_study_lautdbh.log
 	$(PY) eval/clutter_study.py --gate-grid --out $(LAUT)/clutter_gate_grid.json | tee $(LAUT)/clutter_gate_grid.log
+	$(PY) eval/clutter_study.py --gate-grid --floor-k 1.5 --out $(LAUT)/clutter_gate_grid_floor.json | tee $(LAUT)/clutter_gate_grid_floor.log
 
 # --- plain Python targets ---
 
@@ -89,3 +96,7 @@ SEED ?= 1
 DENSITY ?= 500
 world:
 	$(PY) -m forestgen --seed $(SEED) --density $(DENSITY) --out experiments/results/world_s$(SEED)_d$(DENSITY) --scan
+
+demo-video:
+	$(PY) eval/make_demo_video.py --run experiments/results/m2/s1_d800_policy_gait_shrub_clutter \
+		--stems inventory_fast_lio_real_floor.stems.csv --out docs/media/demo_map.mp4

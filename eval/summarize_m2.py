@@ -34,8 +34,11 @@ def ensure_inventory(run: Path, src: str, rerun: bool) -> dict | None:
         return None
     if rerun or not out.exists():
         forest = next(run.glob("forest_*"))
-        subprocess.run([sys.executable, str(REPO / "eval/eval_map_inventory.py"), "--map", str(m), "--forest", str(forest),
-                        "--traj", str(run / "gt_body.tum"), "--out", str(out)], check=True, capture_output=True)  # fmt: skip
+        res = subprocess.run([sys.executable, str(REPO / "eval/eval_map_inventory.py"), "--map", str(m), "--forest", str(forest),
+                              "--traj", str(run / "gt_body.tum"), "--out", str(out)], capture_output=True)  # fmt: skip
+        if res.returncode != 0:  # e.g. a diverged odometry map spanning hundreds of metres runs out of memory
+            print(f"[summary] inventory failed on {m} (exit {res.returncode}), skipped", file=sys.stderr)
+            return None
     return json.loads(out.read_text())
 
 

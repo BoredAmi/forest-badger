@@ -28,6 +28,8 @@ The same forest_inventory pipeline as on the simulated maps runs on each cloud. 
                  consistency_radius_tol) re-chosen in simulation instead: the cluttered forestgen plots (saplings +
                  branches, LAUT DBH distribution, 3 cm noise; eval/clutter_study.py) pick >= 2 agreeing bands and a
                  +-50 % radius tolerance. Run once on all plots with no real-data tuning.
+  --config simfloor  simtuned plus the resolution floor (r >= 1.5 x band: PLS DBH >= 9 cm, TLS >= 6 cm), which
+                 removed the sapling false positives on the cluttered Isaac FAST-LIO2 map.
 
 Scoring follows the dataset paper so its published numbers can sit next to ours:
   - reference: trees with measured DBH >= 5 cm inside the 20 m radius;
@@ -75,7 +77,11 @@ def simtuned_cfg(scanner: str) -> InventoryConfig:
     return replace(real_cfg(scanner), consistency_min=2, consistency_radius_tol=0.5)
 
 
-CONFIGS = {"real": real_cfg, "sim": lambda scanner: SIM_CFG, "simtuned": simtuned_cfg}
+def simfloor_cfg(scanner: str) -> InventoryConfig:
+    return replace(simtuned_cfg(scanner), min_radius_noise_k=1.5)
+
+
+CONFIGS = {"real": real_cfg, "sim": lambda scanner: SIM_CFG, "simtuned": simtuned_cfg, "simfloor": simfloor_cfg}
 LAUT_CFG = SIM_CFG  # kept for scratch scripts
 
 

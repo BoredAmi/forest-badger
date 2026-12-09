@@ -317,3 +317,158 @@ lanes cost nothing in coverage on this plot. One plot only.
 - Open: the FAST-LIO2 false positives under clutter; LAUT re-run with band_from_cloud instead of the fixed
   per-scanner noise (should give the same band, since NOISE_M was measured the same way); still milder than LAUT.
 
+## TLS DBH bias (time-boxed, still open)
+
+- Our TLS DBH is +1.2 cm (median) against the field tape; the paper's own TLS circle fits are +0.14 cm.
+- Ruled out:
+  - DTM: the TLS and PLS DTMs agree within ~2 cm at the reference stems (plots 1, 3, 4, after removing the frame
+    z offset), and slicing the TLS cloud over the PLS DTM leaves the bias unchanged (median +1.36 vs +1.26 cm);
+  - inlier band (1 cm gives the same), arc seen, range, DBH class (earlier notes);
+  - the fit itself: residuals around our TLS circles are centred (median 0.00 cm, p5 −1.5, p95 +2.0) with a
+    small outer tail (2.8 % beyond +3 cm, 1.3 % below −3 cm), so a median-radius estimate gives the same DBH.
+- On the same 115 stems our TLS DBH is +1.95 cm (median) larger than our PLS DBH; the paper's per-tree circle
+  estimates differ by +0.21 cm. The TLS stem surface sits further out in our processing than in theirs: not
+  outliers and not the voxel filter (below); possibly low-intensity edge returns or a station registration effect
+  that cannot be checked without per-station scans.
+- Also ruled out: statistical outlier removal on the 0.6-3.2 m band (k 8-16, 0-1 sd: median +1.24 to +1.43
+  cm), and the 2 cm voxel filter (5 mm voxels, plots 1 and 4: plot 1 +1.31 vs +1.26 cm).
+- Next, if revisited: intensity filtering (the LAZ intensities are available), the paper's exact slice thickness
+  and fit, per-station scans if the authors can share them.
+- Simulation check of the mechanism: blurring the stem surface does inflate DBH. Isaac FAST-LIO2 maps (3 cm
+  surface noise from pass-to-pass offsets) are biased +1.0 to +1.4 cm against +0.35 to +0.56 cm on the
+  ground-truth-pose maps of the same runs (six policy runs). At TLS noise (0.9 cm) the circle-fit bias
+  (about sigma^2 / r) is far too small to explain +1.2 cm.
+
+## Demo video
+
+- `docs/media/demo.mp4` (64 s) = Isaac chase camera + map animation; `docs/media/demo.gif` is a 560 px teaser.
+- Chase camera: `sensors_ros.py --video DIR` adds a 1280x720 camera render product behind the robot (yaw
+  smoothed with ~0.7 s lag, dome light for the shot) and saves PNG frames at 30 fps of sim time; the LiDAR is
+  unaffected. Recorded with `--policy ... --seed 1 --density 800 --saplings-per-ha 2000 --branches-per-tree 4
+  --no-ros --seconds 120 --video-start 2`; cut with ffmpeg (first 12 s at 1x, the rest at 6x, captions).
+- Map animation: `make demo-video` (maps have no per-point time, so a cell appears when the ground-truth path
+  first comes within 12 m of it; height above the map's own DTM).
+
+## FAST-LIO2 tilt offset on policy runs: found
+
+- Cause: FAST-LIO2 initialised during the spawn drop. A policy run spawns the robot slightly above the ground; in
+  the first 0.5 s it drops 6 cm and pitches from 0 to −9° (roll ±1.6°), then stands still until the policy
+  starts walking at t = 2 s. FAST-LIO2 takes its gravity direction and gyro bias from its first IMU samples
+  (first pose at t = 0.39-0.59 s, inside the drop) and assumes the robot is still. The filter then rotates its
+  attitude to absorb the wrong gravity, which builds the constant 0.6-1.7° offset over ~10 s.
+- Fix: `FASTLIO_START_SIM=1.0 mapping/run_m2.sh ...` starts the replay at sim t = 1.0 s (still window). The
+  Humble player's --start-offset counts recording time, which at a low real-time factor during the sim's
+  startup puts sim t = 1.0 s 10.9 s into the bag, so `bag_tools.py play-offset` finds the bag offset of the
+  first IMU message at that stamp. A real robot does the same by starting SLAM after it stands.
+- s1_d300, same bag (`eval/tilt_offset.py`):
+
+  | FAST-LIO2 start | tilt | height RMS | end drift | end heading | map recall | position RMSE | DBH RMSE |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | t = 0 (as before) | 0.77° | 0.37 m | 0.60 m | −0.14° | 0.840 | 13.4 cm | 1.86 cm |
+  | t = 1.0 s | 0.12° | 0.07 m | 0.11 m | −0.02° | 0.867 | 7.8 cm | 2.32 cm |
+
+  Tilt is back to the carrier level (0.1-0.2°). As the error decomposition predicted, it mostly cost position,
+  not stems: recall rises only 0.84 -> 0.87, so the gap to the carrier (0.93-0.97) is the pass-to-pass
+  inconsistency under real gait.
+- All six policy plots rerun with the fix (`mapping/run_policy_init_batch.sh`, new simulations,
+  `eval/compare_fastlio_init.py`): mean tilt 1.16 -> 0.14°, height RMS 0.50 -> 0.07 m, position RMSE 17.6 -> 9.4
+  cm, recall 0.842 -> 0.867, precision 0.989 -> 0.990, DBH RMSE 1.89 -> 2.21 cm. FAST-LIO2 ATE 3.4-4.1 cm, end
+  drift 0.10-0.16 m (0.03-0.05 %). DBH: 300/ha plots unchanged (median error +1.06 to +1.62 cm both ways); 800/ha
+  bias +1.0-1.15 -> +1.5-1.8 cm with 3-10 errors > 5 cm. New walks, so not a paired comparison for DBH.
+
+## Resolution floor for sapling false positives
+
+- Cluttered Isaac FAST-LIO2 map, real-data settings with the band from the map: 64 false positives, 63 in
+  sapling clumps (fp diagnosis against forestgen's saplings): 42 single 1-4 cm saplings fitted as 6-9 cm full
+  rings (arc 316-341°, local inlier ratio 0.96-1.0), 22 circles through clumps (arc median 254° vs 353° for true
+  stems, 3 agreeing bands vs 5).
+- `min_radius_noise_k = 1.5` (r >= 1.5 x band; a blob of sigma fits r ~ 1.25 sigma): FAST-LIO2 map precision
+  0.719 -> 0.868 at recall 0.820, clean maps unchanged.
+- Gate grid with the floor (`clutter_study.py --gate-grid --floor-k 1.5`, consistency_min up to 4): same winner
+  (0.7 / 2 / 0.5), acc 0.747 (0.772 without the floor); consistency_min 4 drops small-stem recall to 0.30.
+- LAUT `--config simfloor`: PLS dr 44.6 / c 6.7 / acc 41.4 (simtuned 45.2 / 7.7 / 41.4); TLS 61.3 / 5.0 / 58.1
+  (61.8 / 5.5 / 58.2). Neutral on real scans.
+
+## Walking policy gait: three-legged shuffle (found from the demo video)
+
+- Spotted in the demo video: the front-right and rear-left legs looked wrong. A 120 s policy run with
+  `sensors_ros.py --log-gait` (`eval/gait_stats.py`, `experiments/results/m5/gait_forest_turn_s1_d800_clutter.npz`):
+  the rear-left foot never touched the ground (median 24 cm up, hip +0.36 rad, knee folded), the front-left foot
+  never lifted (100 % contact, it slides), the rear-right lifted rarely (0.85 touchdowns/s) and the front-right did
+  almost all the stepping (4.2 touchdowns/s). Not a rendering problem: visual meshes ride on the same bodies.
+- Cause: the stock Isaac Lab / Go2 rewards track velocity and pay a little for air time, but nothing asks for all
+  four feet to step; the policy found a stable three-legged shuffle. MuJoCo sim2sim tracked velocity well, which
+  is why it was not caught (the check measured tracking, not gait).
+- Fix in training (`HB-Velocity-ForestGait-HB50-v0`): Isaac Lab's Spot trot reward (diagonal pairs in sync,
+  pairs out of phase, weight 2.0), air-time variance penalty (-1.0) and joint deviation from the standing pose
+  (-0.4, 5x when standing). Spot's foot clearance term is not used (absolute target height, wrong on slopes).
+- Also from the video: the robot walked through regrowth saplings (visual-only, no colliders). The planner
+  now keeps 0.4 m from sapling stems and avoids crowns that start below 0.9 m (`PathConfig.sapling_clearance`,
+  `sapling_crown_below`); paths on the three cluttered 800/ha plots stay 363-404 m and >= 0.42 m from every
+  sapling stem. Plots without saplings are unchanged.
+- Gait-shaped policy, first M2 batch with the old follower settings (`*_policy_gait_turn03`): 4 of 6 routes
+  completed. s2_d300 stalled at 143 / 318 m and s3_d800 at 53 / 362 m, both in a lane-end turn (0.3 m/s + 0.8
+  rad/s) with no fall: the robot stood still. In MuJoCo that command is tracked by shuffling with all feet on the
+  ground (no touchdowns), while at 0.5 m/s with up to ±0.7 rad/s every foot steps ~6.6 times a second. The new
+  policy only trots at cruise speed. Its maps on the four completed routes: FAST-LIO2 recall 0.880 / 0.959 /
+  0.905 / 0.945 (s1_d300, s3_d300, s1_d800, s2_d800), against 0.840-0.880 for the old gait on the same plots.
+- Follower options added (`sensors_ros.py --turn-speed --turn-rate --min-speed`, defaults unchanged at 0.3 /
+  0.8 / 0.3); the gait policy batch is rerun with 0.5 / 0.7 / 0.5 (`*_policy_gait`).
+- Wide turns alone were not enough: in the batch with 0.5 / 0.7 / 0.5 the robot fell on s1_d800 at 170 / 369 m,
+  at a lane end next to a 49 cm stem whose surface roots are 16-17 cm thick (the policy trained on obstacles
+  <= 12 cm); it stood on a root for 4 s while turning, rolled to −16° and tipped over. The wider turn swings the
+  robot further off the planned path at lane ends. Planner fix for policy runs: roots thicker than 12 cm are hard
+  obstacles with 0.45 m clearance from the root axis (`PathConfig.root_hard_diameter`, `sensors_ros.py
+  --root-hard-diameter 0.12`; about 18 % of roots; paths 321-392 m, all feasible).
+- Sim-only route check (`mapping/route_check.sh`, `experiments/results/m5/route_check_gait/`): with wide turns
+  and thick roots avoided the gait policy completes all seven routes (six M2 plots and the cluttered s1_d800), no
+  fall, no stall. The partial wide-turn batch before the root fix is kept as `*_policy_gait_v2planner`.
+- The full batch with those settings (`*_policy_gait_v3planner`, three 300/ha plots before it was stopped)
+  completed every route, but s3_d300 had FAST-LIO2 map recall 0.730 (GT-pose map 1.000): the robot stumbled
+  onto a 21 cm log (28.9° tilt, roll swinging over 39°, 270-357 °/s) and FAST-LIO2 carried a 0.5-1° attitude
+  error for ~10 s, which smeared the stems mapped then. Heading and ATE stayed good (4 cm).
+- The log was 1.4 m from the planned path: the robot leaves the path at sharp turns. Cross-track error p50
+  5 cm but p99 1.5-1.7 m, max 1.9 m. A kinematic model of the follower (`v` 1.2x and `w` 0.9x the command,
+  0.3 s lag; reproduces the Isaac p99) located it: out-and-back path tips where A* runs into a lane-end
+  waypoint in a dead end and back out. The robot cannot turn in place, so it loops ~1 m wide at the tip,
+  through whatever is beside it. A longer lookahead or an earlier turn did not help (max error unchanged).
+- Planner options for policy runs (`PathConfig`, `sensors_ros.py --reversal-room --shortcut`): out-and-back tips
+  are cut back to a turning point with >= 2 m clearance, then a 4 m line-of-sight smoothing removes A*'s
+  zigzags; follower lookahead 1.5 m, yaw limit 0.7 rad/s. In the kinematic model over the six plots: time with
+  the body inside a hazard zone (stems + 0.35 m, logs + 0.3 m, thick roots + 0.25 m) 1.19 % -> 0.46 %, paths
+  270-295 m instead of 321-392 m, 94 % of the original route still within 2 m of the track. Lowering the
+  reversal threshold from 150° to 100-120° did not help further; the remaining contacts are sharp V-turns at
+  lane ends. A policy that steps at low speed and turns in place (foot clearance reward) is the real fix.
+- `eval/stumble_stats.py`: max body tilt and time tilted > 15° / 25° from gt_body.tum. The forest + turn policy
+  never passed 16.3°; the gait policy with the v3 planner reached 21-29° on s2_d800, s3_d300 and s3_d800.
+
+- Route check with the final settings (`experiments/results/m5/route_check_gait_v4/`, follower args in
+  `experiments/results/m2/gait_follower_args.txt`): all seven routes completed (270-295 m, 448-503 s), no fall
+  or stall, max tilt 9.2-14.2° (never above 15°), peak angular rate 92-131 °/s. The final M2 batch with the gait
+  policy uses these settings (`*_policy_gait`, cluttered plot `s1_d800_policy_gait_clutter`).
+
+## Trotting policy, final M2 batch
+
+- `*_policy_gait` (six plots + `s1_d800_policy_gait_clutter`): every route completed, max tilt 9-14°. FAST-LIO2
+  map recall 0.893 / 0.973 / 0.973 / 0.965 / 0.925 / 0.935 (mean 0.944, first policy at t = 1 s 0.867), ATE
+  2.7-3.5 cm, end heading 0.00-0.13°, stem position RMSE 6.0 cm, GT-pose DBH bias +0.17-0.26 cm.
+- KISS-ICP with deskew holds on 4 of 6 plots (4-8 cm ATE), but end heading 0.05-0.32° leaves its map recall
+  at 0.07-0.43.
+- Cluttered plot, real-data settings + floor on the FAST-LIO2 map: 0.835 / 0.913 (first policy 0.820 / 0.868).
+- `summarize_m2.py` now skips a map whose inventory fails: the diverged KISS-ICP map of `s1_d800_policy_init1s`
+  ran out of memory twice.
+- The new chase clip (gait log: every foot 5.2-5.7 touchdowns/s, 74-80 % contact) showed the robot walking
+  through porous shrubs, which are visual-only like the saplings: 7 % of the cluttered route lies inside one of 8
+  shrubs (0.3-1 m radius, 0.5-1.8 m tall). On video that looks like a collision. New planner option
+  `PathConfig.shrub_clearance` (`sensors_ros.py --shrub-clearance`, off by default, so the carrier runs are
+  unchanged); with 0.25 m all seven routes stay feasible (255-307 m). The batch is repeated with it
+  (`*_policy_gait_shrub`); `gait_follower_args_noshrub.txt` holds the settings of `*_policy_gait`.
+- `s1_d800_policy_gait_shrub_clutter`: route completed (289 m), max tilt 9.6°, no time inside any shrub; the
+  closest pass to a sapling stem is 0.15 m (planned 0.4 m; the follower cuts corners). FAST-LIO2 map, real-data
+  settings + floor: 0.815 / 0.916 / 1.41 cm. Demo video rebuilt from this run and a new chase clip with the same
+  settings (`docs/media/demo.mp4`, `demo.gif`).
+- Final batch `*_policy_gait_shrub` (the run of s3_d300 interrupted by a shutdown was deleted and repeated):
+  all six routes completed (248-297 m). Max tilt 9.8-16.9°; s2_d800 and s3_d800 spent 0.2 / 0.3 s above 15°,
+  none above 25°. FAST-LIO2 map recall 0.880 / 0.973 / 0.973 / 0.945 / 0.899 / 0.945 (mean 0.936; without shrub
+  avoidance 0.944), ATE 3.0-3.7 cm, end heading <= 0.04°, GT-pose DBH bias +0.14-0.27 cm. KISS-ICP with deskew
+  4-7 cm ATE on 4 of 6 plots, diverged on s2_d800 (8.4 m) and s3_d800 (2.0 m). These are the README numbers.

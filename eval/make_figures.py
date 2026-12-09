@@ -142,14 +142,20 @@ def carrier_vs_policy(summary: Path, outdir: Path) -> None:
                    key=lambda n: (int(n.split("_d")[1]), n))  # fmt: skip
     if not plots:
         return
+    # the trotting policy replaced the three-legged first policy (both with FAST-LIO2 started once standing)
+    trot = "_policy_gait_shrub" if any(p + "_policy_gait_shrub" in by for p in plots) else "_policy_gait"  # final planner if run
+    variants = [("", "kinematic carrier"), ("_policy_init1s", "first policy (three-legged)"), (trot, "trotting policy")]
+    if not any(p + trot in by for p in plots):
+        variants = [("", "kinematic carrier"), ("_policy", "walking policy")]
     fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.9))
     x = np.arange(len(plots))
     panels = ((axes[0], lambda r: 100 * r["fast_lio"]["ate_rmse_m"], "FAST-LIO2 ATE RMSE (cm, log scale)"),
               (axes[1], lambda r: r["inv_fast_lio"]["all"]["recall"], "stem recall on the FAST-LIO2 map"))  # fmt: skip
     for ax, get, label in panels:
-        for i, (suffix, name) in enumerate((("", "kinematic carrier"), ("_policy", "walking policy"))):
-            v = np.array([get(by[p + suffix]) for p in plots])
-            ax.scatter(x + (i - 0.5) * 0.22, v, s=60, color=SERIES[i], edgecolor=SURFACE, linewidth=1.5, zorder=3, label=name)
+        for i, (suffix, name) in enumerate(variants):
+            v = np.array([get(by[p + suffix]) if by.get(p + suffix, {}).get("inv_fast_lio") else np.nan for p in plots])
+            ax.scatter(x + (i - (len(variants) - 1) / 2) * 0.22, v, s=60, color=SERIES[i], edgecolor=SURFACE, linewidth=1.5,
+                       zorder=3, label=name)  # fmt: skip
         ax.set_xticks(x)
         ax.set_xticklabels([p.replace("_d", "\n") + "/ha" for p in plots], fontsize=9)
         ax.set_ylabel(label)
@@ -160,7 +166,9 @@ def carrier_vs_policy(summary: Path, outdir: Path) -> None:
     axes[0].set_ylim(2, 70)
     axes[1].set_ylim(-0.03, 1.03)
     axes[1].legend(frameon=False, fontsize=9, loc="lower left")
-    fig.suptitle("Real gait: same FAST-LIO2 ATE, about 11 points less recall (carrier FAST-LIO2 failed on s2/800)",
+    title = ("Trotting policy: carrier-level ATE and recall (carrier FAST-LIO2 failed on s2/800)" if len(variants) == 3 else
+             "Real gait: same FAST-LIO2 ATE, about 11 points less recall (carrier FAST-LIO2 failed on s2/800)")  # fmt: skip
+    fig.suptitle(title,
                  x=0.02, ha="left", fontsize=12, fontweight="bold", color=INK)  # fmt: skip
     fig.tight_layout(rect=(0, 0, 1, 0.92))
     fig.savefig(outdir / "carrier_vs_policy.png", dpi=160)

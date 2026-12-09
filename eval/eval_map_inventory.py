@@ -88,7 +88,7 @@ def main(argv=None) -> None:
     if a.preset != "sim":
         from eval_laut import CONFIGS  # noqa: PLC0415
 
-        cfg = replace(CONFIGS[a.preset]("TLS"), r_min=cfg.r_min, seed=cfg.seed, band_from_cloud=True)
+        cfg = replace(CONFIGS[a.preset]("TLS"), r_min=cfg.r_min, seed=cfg.seed, band_from_cloud=True, min_radius_noise_k=cfg.min_radius_noise_k)
     forest = Forest.load(a.forest)
     pts = load_points(a.map)
     traj_xy = np.loadtxt(a.traj)[:, 1:3]

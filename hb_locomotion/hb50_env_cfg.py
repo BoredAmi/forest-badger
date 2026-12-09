@@ -5,9 +5,11 @@ litter and small logs) and slopes up to ~22 deg. Reward and randomisation settin
 (similar mass class and leg length: HB50 0.22 + 0.22 m, Go2 0.213 + 0.213 m).
 """
 
+from isaaclab.managers import RewardTermCfg, SceneEntityCfg
 from isaaclab.utils import configclass
 
 import isaaclab.terrains as terrain_gen
+from isaaclab_tasks.manager_based.locomotion.velocity.config.spot import mdp as spot_mdp
 from isaaclab_tasks.manager_based.locomotion.velocity.velocity_env_cfg import LocomotionVelocityRoughEnvCfg
 
 from hb_locomotion.commands import with_turn_in_place
@@ -122,6 +124,60 @@ class HB50FlatEnvCfg_PLAY(HB50FlatEnvCfg):
         super().__post_init__()
         self.scene.num_envs = 50
         self.scene.env_spacing = 2.5
+        self.observations.policy.enable_corruption = False
+        self.events.base_external_force_torque = None
+        self.events.push_robot = None
+
+
+@configclass
+class HB50ForestGaitEnvCfg(HB50ForestTurnEnvCfg):
+    """Forest + turn task with gait shaping.
+
+    The forest + turn policy (stock Go2/Isaac Lab rewards) learned a three-legged shuffle: in a 120 s walk the
+    rear-left foot never touched the ground (0.24 m up, hip splayed +0.36 rad), the front-left foot never lifted,
+    and only the front-right leg stepped. Nothing in the reward asked for all four feet to step. Added, from Isaac
+    Lab's Spot task: a trot reward (diagonal pairs in sync, the two pairs out of phase), a penalty on unequal
+    air/contact times across the feet, and a penalty on joint deviation from the standing pose (5x when standing).
+    Spot's foot-clearance term is left out: it targets an absolute foot height, which is wrong on slopes.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.rewards.gait = RewardTermCfg(
+            func=spot_mdp.GaitReward,
+            weight=2.0,
+            params={
+                "std": 0.1,
+                "max_err": 0.2,
+                "velocity_threshold": 0.3,
+                "synced_feet_pair_names": (("fl_foot", "rr_foot"), ("fr_foot", "rl_foot")),
+                "asset_cfg": SceneEntityCfg("robot"),
+                "sensor_cfg": SceneEntityCfg("contact_forces"),
+            },
+        )
+        self.rewards.air_time_variance = RewardTermCfg(
+            func=spot_mdp.air_time_variance_penalty,
+            weight=-1.0,
+            params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot")},
+        )
+        self.rewards.joint_pos = RewardTermCfg(
+            func=spot_mdp.joint_position_penalty,
+            weight=-0.4,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=".*"), "stand_still_scale": 5.0, "velocity_threshold": 0.3},
+        )
+
+
+@configclass
+class HB50ForestGaitEnvCfg_PLAY(HB50ForestGaitEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 50
+        self.scene.env_spacing = 2.5
+        self.scene.terrain.max_init_terrain_level = None
+        if self.scene.terrain.terrain_generator is not None:
+            self.scene.terrain.terrain_generator.num_rows = 5
+            self.scene.terrain.terrain_generator.num_cols = 5
+            self.scene.terrain.terrain_generator.curriculum = False
         self.observations.policy.enable_corruption = False
         self.events.base_external_force_torque = None
         self.events.push_robot = None

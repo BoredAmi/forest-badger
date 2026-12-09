@@ -11,7 +11,8 @@ that clutter, at 1 and 3 cm noise, and scores the simulation settings against th
 
 --gate-grid instead grids the real-data gates (min local inlier ratio x consistency_min x consistency_radius_tol)
 on the cluttered plots with the LAUT DBH distribution and 3 cm noise, ranked by acc = recall * (2 - 1/precision)
-(= (TP - FP) / n_ref, the LAUT paper's accuracy). The winner is eval_laut.py --config simtuned.
+(= (TP - FP) / n_ref, the LAUT paper's accuracy). The winner is eval_laut.py --config simtuned. --floor-k 1.5 repeats it with the resolution floor
+(InventoryConfig.min_radius_noise_k) and also tries consistency_min 4.
 
 --laut-dbh draws stems from the LAUT size distribution (DBH >= 5 cm: mean 19 cm, sd 13 cm, a quarter below
 8.4 cm) instead of the M2 one (mean 28 cm, min 7 cm), with r_min = 2.5 cm for both settings, as on LAUT.
@@ -51,15 +52,15 @@ def configs(noise: float, r_min: float) -> dict[str, InventoryConfig]:
     return {"simulation settings": replace(InventoryConfig(), r_min=r_min), "real-data settings": replace(real, r_min=r_min)}
 
 
-def gate_grid(out: Path) -> None:
-    base = configs(0.03, 0.025)["real-data settings"]
+def gate_grid(out: Path, floor_k: float = 0.0) -> None:
+    base = replace(configs(0.03, 0.025)["real-data settings"], min_radius_noise_k=floor_k)
     data = []
     for seed, dens in PLOTS:
         f = generate_forest(ForestConfig(seed=seed, density_per_ha=dens, **CLUTTER["saplings+branches"], **LAUT_DBH))
         gt = (np.array([[t.x_bh, t.y_bh] for t in f.trees]), np.array([t.dbh for t in f.trees]))
         data.append((gt, simulate_scan(f, ScanConfig(seed=seed, range_noise=0.03, lane_spacing=10.0))))
     rows = []
-    for mir, cmin, rtol in itertools.product([0.5, 0.6, 0.7], [2, 3], [0.3, 0.5]):
+    for mir, cmin, rtol in itertools.product([0.5, 0.6, 0.7], [2, 3, 4] if floor_k else [2, 3], [0.3, 0.5]):
         cfg = replace(base, min_inlier_ratio=mir, consistency_min=cmin, consistency_radius_tol=rtol)
         ms = []
         for (gxy, gd), cloud in data:
@@ -83,9 +84,10 @@ def main(argv=None) -> None:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--laut-dbh", action="store_true")
     p.add_argument("--gate-grid", action="store_true")
+    p.add_argument("--floor-k", type=float, default=0.0, help="--gate-grid with the resolution floor (min_radius_noise_k)")
     a = p.parse_args(argv)
     if a.gate_grid:
-        return gate_grid(a.out)
+        return gate_grid(a.out, a.floor_k)
     dbh_kw = LAUT_DBH if a.laut_dbh else {}
     r_min = 0.025 if a.laut_dbh else InventoryConfig().r_min  # simulated M2 forests start at DBH 7 cm
     rows = []

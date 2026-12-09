@@ -31,10 +31,36 @@ class PathConfig:
     cell: float = 0.2  # occupancy grid resolution
     stem_clearance: float = 0.55  # body centre to stem surface (HB50 body is ~0.3 m wide)
     log_clearance: float = 0.6
+    # Regrowth saplings (M4 clutter) are visual-only in Isaac (no colliders: real 1-4 cm regrowth bends), so without
+    # this the robot would walk through them. Body centre to sapling stem; only plots with saplings are affected.
+    sapling_clearance: float = 0.4
+    sapling_crown_below: float = 0.9  # crowns starting lower than this (m) are avoided as a whole
+    # Shrubs are porous and visual-only too. < 0 = off (carrier default: the path goes through them, as a legged
+    # robot pushing through undergrowth would). >= 0: each shrub is an obstacle of its radius plus this (m).
+    shrub_clearance: float = -1.0
     # Roots stand a few cm proud and the carrier rides at 0.32 m, so they are a soft cost, not walls:
     # cells within root_soft_m of a root axis cost root_cost extra per step.
     root_soft_m: float = 0.4
     root_cost: float = 3.0
+    # Roots thicker than this (m) are hard obstacles, with root_hard_clearance from the root axis to the body
+    # centre (inf = off, the carrier default). A walking policy trained on obstacles <= 12 cm fell over a
+    # 16-17 cm root flare (s1_d800, gait policy, lane-end turn next to a 49 cm stem).
+    root_hard_diameter: float = float("inf")
+    root_hard_clearance: float = 0.45
+    # Line-of-sight shortcutting of the A* path (0 = off, the carrier default): each vertex connects to the
+    # farthest vertex up to about this far ahead along the path (m) whose straight segment stays in free cells. Removes the
+    # zigzags and hairpins A* leaves (e.g. a detour into a snapped lane-end waypoint and straight back), which a
+    # walking robot with a ~1 m turn radius overshoots by up to 1.9 m (gait policy: onto a 21 cm log, s3_d300).
+    shortcut_m: float = 0.0
+    # Lane waypoints inside an obstacle (0 = off: snap to the nearest free cell, which can sit in a pocket off the
+    # lane and make A* detour in and straight back out). > 0: slide the waypoint along its lane towards the plot
+    # centre to the first cell with at least this clearance (m) to any obstacle.
+    waypoint_clearance: float = 0.0
+    # Room to turn round (0 = off). A walking robot that cannot turn in place loops ~1 m wide where the path
+    # reverses (out to a lane-end waypoint in a dead end and straight back). > 0: such out-and-back tips are cut
+    # back until the turning point has at least this clearance (m) to any obstacle.
+    reversal_room: float = 0.0
+    reversal_min_deg: float = 150.0  # heading change over +-1 m that counts as a reversal
 
 
 def occupancy(forest: Forest, cfg: PathConfig) -> tuple[np.ndarray, np.ndarray, float, float]:
@@ -60,6 +86,15 @@ def occupancy(forest: Forest, cfg: PathConfig) -> tuple[np.ndarray, np.ndarray, 
         az = np.deg2rad(r.azimuth_deg)
         L = 0.5 * t.dbh + r.length
         near_root |= segment(t.x, t.y, t.x + L * np.cos(az), t.y + L * np.sin(az), cfg.root_soft_m)
+        if r.diameter > cfg.root_hard_diameter:
+            occ |= segment(t.x, t.y, t.x + L * np.cos(az), t.y + L * np.sin(az), r.diameter / 2 + cfg.root_hard_clearance)
+    for sp in getattr(forest, "saplings", []):
+        # a crown that starts below the LiDAR (~0.85 m) is an obstacle of its own radius
+        r = sp.crown_radius + 0.25 if sp.crown_radius > 0 and sp.crown_base < cfg.sapling_crown_below else 0.0
+        occ |= np.hypot(X - sp.x, Y - sp.y) < max(sp.diameter / 2 + cfg.sapling_clearance, r)
+    if cfg.shrub_clearance >= 0:
+        for sh in forest.shrubs:
+            occ |= np.hypot(X - sh.x, Y - sh.y) < sh.radius + cfg.shrub_clearance
     for lg in forest.logs:
         yaw = np.deg2rad(lg.yaw_deg)
         dx, dy = 0.5 * lg.length * np.cos(yaw), 0.5 * lg.length * np.sin(yaw)
@@ -129,12 +164,78 @@ def plan_path(forest: Forest, cfg: PathConfig | None = None) -> np.ndarray:
         wps = [(lo, lo), (hi_x, lo), (hi_x, hi_y), (lo, hi_y), (lo, lo)]
     else:
         raise ValueError(cfg.pattern)
+    if cfg.waypoint_clearance > 0 and cfg.pattern == "lawnmower":
+        wps = [_slide_along_lane(wp, dist, largest, cfg, (x0, y0), c.size_x / 2) for wp in wps]
     cells = [_nearest_free(largest, (int(round((x - x0) / cfg.cell)), int(round((y - y0) / cfg.cell)))) for x, y in wps]
     path = [cells[0]]
     for a, b in zip(cells[:-1], cells[1:]):
         path += _astar(occ, a, b, clearance_cost)[1:]
+    if cfg.reversal_room > 0:
+        path = _trim_reversals(path, dist, cfg.reversal_room, min_turn_deg=cfg.reversal_min_deg)
+    if cfg.shortcut_m > 0:
+        path = _shortcut(occ, path, int(cfg.shortcut_m / cfg.cell))
     xy = np.array(path, float) * cfg.cell + (x0, y0)
     return xy
+
+
+def _slide_along_lane(wp, dist: np.ndarray, free: np.ndarray, cfg: PathConfig, origin, x_mid: float):
+    """Move a lane waypoint along x towards x_mid until its cell is free with >= waypoint_clearance."""
+    x, y = wp
+    step = cfg.cell * (1.0 if x < x_mid else -1.0)
+    for _ in range(int(abs(x_mid - x) / cfg.cell)):
+        i, j = int(round((x - origin[0]) / cfg.cell)), int(round((y - origin[1]) / cfg.cell))
+        if free[i, j] and dist[i, j] >= cfg.waypoint_clearance:
+            return (x, y)
+        x += step
+    return wp
+
+
+def _trim_reversals(path: list, dist: np.ndarray, room: float, arm: int = 5, min_turn_deg: float = 150.0) -> list:
+    """Cut out-and-back tips back to a point with >= room clearance (dist: clearance per cell, m)."""
+    p = np.asarray(path, float)
+    n = len(p)
+    cut = np.zeros(n, bool)
+    t = arm
+    while t < n - arm:
+        a, b = p[t] - p[t - arm], p[t + arm] - p[t]
+        cosang = np.dot(a, b) / max(np.linalg.norm(a) * np.linalg.norm(b), 1e-9)
+        if cosang > -np.cos(np.deg2rad(180.0 - min_turn_deg)):  # heading change below min_turn_deg: not a reversal
+            t += 1
+            continue
+        k = 0  # walk back along both legs while they run together and there is no room yet
+        while (t - k - 1 >= 0 and t + k + 1 < n and np.linalg.norm(p[t - k - 1] - p[t + k + 1]) < 5.0
+               and dist[tuple(np.rint(p[t - k]).astype(int))] < room):  # fmt: skip
+            k += 1
+        cut[t - k + 1 : t + k] = True
+        t += k + arm
+    return [path[i] for i in range(n) if not cut[i]]
+
+
+def _free_line(occ: np.ndarray, a: tuple[int, int], b: tuple[int, int]) -> bool:
+    n = int(2 * max(abs(b[0] - a[0]), abs(b[1] - a[1]))) + 1
+    i = np.rint(np.linspace(a[0], b[0], n + 1)).astype(int)
+    j = np.rint(np.linspace(a[1], b[1], n + 1)).astype(int)
+    return not occ[i, j].any()
+
+
+def _shortcut(occ: np.ndarray, path: list, max_cells: int) -> list:
+    """Greedy line-of-sight smoothing: from each kept vertex jump to the farthest of the next max_cells vertices
+    that is visible through free cells; then resample to grid spacing."""
+    out, i, n = [path[0]], 0, len(path)
+    while i < n - 1:
+        j = i + 1
+        # only within max_cells of path length ahead (A* steps are 1 or 1.41 cells), so coverage is kept
+        for k in range(min(n - 1, i + max_cells), i + 1, -1):
+            if _free_line(occ, path[i], path[k]):
+                j = k
+                break
+        out.append(path[j])
+        i = j
+    dense = [out[0]]
+    for a, b in zip(out[:-1], out[1:]):
+        m = max(int(np.ceil(np.hypot(b[0] - a[0], b[1] - a[1]))), 1)
+        dense += [(a[0] + (b[0] - a[0]) * t / m, a[1] + (b[1] - a[1]) * t / m) for t in range(1, m + 1)]
+    return dense
 
 
 # ---------------------------------------------------------------------------------------- trajectory

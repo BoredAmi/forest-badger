@@ -58,6 +58,9 @@ def run(actor, xml: Path, command, seconds: float, joint_friction: bool) -> dict
     data.qpos[qadr] = default
     mujoco.mj_forward(model, data)
 
+    feet = [i for i in range(model.ngeom) if "foot" in model.geom(i).name]  # MAB's MJCF: feet are sphere geoms
+    foot_names = [model.geom(i).name for i in feet]
+    foot_log = []
     last_action = np.zeros(12)
     n_scan = actor[0].in_features - 48  # height-scan rays (0 for flat-ground policies)
     cmd = np.asarray(command, float)
@@ -83,13 +86,22 @@ def run(actor, xml: Path, command, seconds: float, joint_friction: bool) -> dict
             break
         if k * POLICY_DT >= 2.0:  # skip the first 2 s (start-up transient)
             vel_log.append([lin_b[0], lin_b[1], ang_b[2]])
+            foot_log.append(data.geom_xpos[feet, 2].copy())
     v = np.array(vel_log) if vel_log else np.full((1, 3), np.nan)
+    # gait: a foot is in contact when its body origin is within 4 cm of the ground plane (foot radius ~2 cm)
+    fz = np.array(foot_log) if foot_log else np.zeros((1, len(feet)))
+    contact = fz < 0.04
+    dur = max(len(fz) * POLICY_DT, POLICY_DT)
+    gait = {n: {"contact": round(float(contact[:, i].mean()), 2),
+                "touchdowns_per_s": round(float(np.sum(np.diff(contact[:, i].astype(int)) == 1) / dur), 2)}
+            for i, n in enumerate(foot_names)}  # fmt: skip
     return {
         "command": list(cmd), "joint_friction": joint_friction, "fell": fell, "seconds": seconds,
         "mean_vx_vy_wz": v.mean(0).round(3).tolist(),
         "tracking_rmse_xy": float(np.sqrt(np.mean(np.sum((v[:, :2] - cmd[:2]) ** 2, axis=1)))),
         "tracking_rmse_wz": float(np.sqrt(np.mean((v[:, 2] - cmd[2]) ** 2))),
         "distance_m": float(np.hypot(*data.qpos[:2])),
+        "gait": gait,
     }  # fmt: skip
 
 
@@ -101,14 +113,17 @@ def main(argv=None) -> None:
     p.add_argument("--out", type=Path)
     a = p.parse_args(argv)
     actor = load_actor(a.checkpoint)
-    commands = [(0.5, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 0.5), (0.3, 0.3, 0.0), (-0.5, 0.0, 0.0)]
+    # the last three are what hb_sim/follower.py sends: cruise with steering, and the tight lane-end turns
+    commands = [(0.5, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 0.5), (0.3, 0.3, 0.0), (-0.5, 0.0, 0.0),
+                (0.5, 0.0, 0.3), (0.3, 0.0, 0.8), (0.3, 0.0, -0.8)]
     results = []
     for fr in (True, False):
         for c in commands:
             r = run(actor, a.xml, c, a.seconds, fr)
             results.append(r)
             print(f"friction={'MJCF' if fr else 'off '} cmd vx,vy,wz={c}: {'FELL' if r['fell'] else 'ok  '} "
-                  f"mean {r['mean_vx_vy_wz']} | RMSE xy {r['tracking_rmse_xy']:.3f} m/s, wz {r['tracking_rmse_wz']:.3f} rad/s")  # fmt: skip
+                  f"mean {r['mean_vx_vy_wz']} | RMSE xy {r['tracking_rmse_xy']:.3f} m/s, wz {r['tracking_rmse_wz']:.3f} rad/s | "
+                  "contact/touchdowns " + " ".join(f"{n.split('_')[0]} {g['contact']:.2f}/{g['touchdowns_per_s']:.1f}" for n, g in r["gait"].items()))  # fmt: skip
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(json.dumps({"checkpoint": str(a.checkpoint), "results": results}, indent=2))

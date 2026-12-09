@@ -68,6 +68,20 @@ parser.add_argument("--stamp-offset", type=float, default=1000.0,
 # M5: a locomotion policy walks the coverage path (pure pursuit -> velocity commands); IMU from the Isaac IMU sensor
 parser.add_argument("--policy", type=Path, help="rsl_rl checkpoint of an HB50 velocity policy (forest task, height scan)")
 parser.add_argument("--policy-speed", type=float, default=0.5, help="cruise forward command [m/s]")
+parser.add_argument("--turn-speed", type=float, default=0.3, help="follower lane-end turn: forward command [m/s]")
+parser.add_argument("--turn-rate", type=float, default=0.8, help="follower lane-end turn: yaw command [rad/s]")
+parser.add_argument("--lookahead", type=float, default=0.8, help="follower pure-pursuit lookahead [m]")
+parser.add_argument("--max-yaw-rate", type=float, default=0.6, help="follower yaw-rate limit while walking [rad/s]")
+parser.add_argument("--min-speed", type=float, default=0.3, help="follower: lowest forward command while walking [m/s]")
+parser.add_argument("--root-hard-diameter", type=float, default=float("inf"),
+                    help="policy runs: roots thicker than this (m) are hard obstacles for the planner (default: off)")
+parser.add_argument("--reversal-room", type=float, default=0.0,
+                    help="policy runs: cut out-and-back path tips back to this much turning room (m; 0 = off)")
+parser.add_argument("--shortcut", type=float, default=0.0, help="policy runs: line-of-sight path smoothing window (m; 0 = off)")
+parser.add_argument("--shrub-clearance", type=float, default=-1.0, help="policy runs: avoid shrubs with this margin (m; < 0 = walk through them)")
+parser.add_argument("--log-gait", type=Path, help="policy runs: save joint positions and foot heights per policy step (npz)")
+parser.add_argument("--video", type=Path, help="save chase-camera frames (1280x720 PNG, ~30 fps of sim time) to this directory")
+parser.add_argument("--video-start", type=float, default=0.0, help="sim seconds before the first saved frame")
 parser.add_argument("--max-seconds", type=float, default=1500.0, help="abort a policy run after this much sim time")
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
@@ -274,8 +288,12 @@ def main() -> None:
         # policy saw obstacles only up to 12 cm in training. The first full policy run fell on a 14 cm root
         # 0.6 m from a 45 cm stem during a U-turn, so stems get 0.9 m clearance and root crossings cost more.
         path_xy = plan_path(forest, PathConfig(pattern=args.pattern, lane_spacing=args.lane_spacing,
-                                               stem_clearance=0.9, root_soft_m=0.5, root_cost=10.0))  # fmt: skip
-        follower = PathFollower(path_xy, FollowerConfig(speed=args.policy_speed))
+                                               stem_clearance=0.9, root_soft_m=0.5, root_cost=10.0,
+                                               root_hard_diameter=args.root_hard_diameter, reversal_room=args.reversal_room,
+                                               shortcut_m=args.shortcut, shrub_clearance=args.shrub_clearance))  # fmt: skip
+        follower = PathFollower(path_xy, FollowerConfig(speed=args.policy_speed, turn_speed=args.turn_speed,
+                                                        turn_rate=args.turn_rate, min_speed=args.min_speed,
+                                                        lookahead=args.lookahead, max_yaw_rate=args.max_yaw_rate))  # fmt: skip
         noise = ImuNoise(seed=args.seed)
         sx, sy = map(float, path_xy[0])
         d = path_xy[np.argmax(np.linalg.norm(path_xy - path_xy[0], axis=1) > 0.5)] - path_xy[0]
@@ -365,6 +383,21 @@ def main() -> None:
     print(f"[sensors_ros] forest {tag}: {scene_stats}; spawn ({sx:.2f}, {sy:.2f}, {sz:.2f}); lidar {lidar_path}")
     print(f"[sensors_ros] lidar in body: t={np.round(lidar_in_body[0], 4)} q(wxyz)={np.round(lidar_in_body[1], 4)}")
 
+    cam = None
+    if args.video:
+        # chase camera for the demo video; its own render product, so the LiDAR is unaffected
+        from isaacsim.core.utils.viewports import set_camera_view  # noqa: PLC0415
+        from PIL import Image  # noqa: PLC0415
+
+        sim_utils.DomeLightCfg(intensity=900.0, color=(0.75, 0.82, 0.95)).func("/World/sky", sim_utils.DomeLightCfg(intensity=900.0, color=(0.75, 0.82, 0.95)))
+        args.video.mkdir(parents=True, exist_ok=True)
+        cam_path = "/World/chase_cam"
+        UsdGeom.Camera.Define(stage, cam_path).CreateFocalLengthAttr(18.0)
+        cam_rp = rep.create.render_product(cam_path, (1280, 720), name="chase_rp")
+        cam_ann = rep.AnnotatorRegistry.get_annotator("rgb")
+        cam_ann.attach([cam_rp.path])
+        cam = {"yaw": None, "next_t": args.video_start, "n": 0}
+
     ros = None if args.no_ros else RosPublisher(lidar_in_body, args.stamp_offset)
 
     sim.reset()
@@ -387,6 +420,7 @@ def main() -> None:
         last_action = torch.zeros(1, robot.num_joints, device=dev)
         settle_s, fell, stuck = 2.0, False, False
         progress_t, progress_s, done_t, cmd_log = 0.0, 0.0, None, []
+        gait_log = []
     else:
         seconds = 30.0 if args.seconds is None else args.seconds
         n_steps = int(seconds / dt) if seconds > 0 else None
@@ -423,6 +457,13 @@ def main() -> None:
             with torch.no_grad():
                 last_action = actor(obs)
             target = default_q + ACTION_SCALE * last_action
+            if args.log_gait:
+                if not gait_log:
+                    foot_ids, foot_names = robot.find_bodies(".*foot.*")
+                    gait_log.append((foot_ids, foot_names))
+                fp = rd.body_pos_w[0, gait_log[0][0]].cpu().numpy()
+                gait_log.append(np.concatenate([[t_now], rd.joint_pos[0].cpu().numpy(), rd.default_joint_pos[0].cpu().numpy(),
+                                                fp[:, 2] - forest.terrain.height(fp[:, 0], fp[:, 1]), list(cmd)]))  # fmt: skip
             ground = float(forest.terrain.height(*rd.root_pos_w[0, :2].tolist()))
             if float(rd.root_pos_w[0, 2]) - ground < 0.15 or float(rd.projected_gravity_b[0, 2]) > -0.5:
                 fell = True
@@ -443,6 +484,22 @@ def main() -> None:
                 n_steps = k  # ends the loop after this step's outputs
         if k == warmup:
             t_wall0, k0 = time.perf_counter(), k
+        if cam is not None:
+            p_b = robot.data.root_pos_w[0].cpu().numpy()
+            yaw = float(robot.data.heading_w[0])
+            if cam["yaw"] is None:
+                cam["yaw"] = yaw
+            dyaw = (yaw - cam["yaw"] + math.pi) % (2 * math.pi) - math.pi
+            cam["yaw"] += min(1.0, 1.5 * dt) * dyaw  # ~0.7 s lag, so turns read as turns
+            back = np.array([math.cos(cam["yaw"]), math.sin(cam["yaw"]), 0.0])
+            eye = p_b - 3.2 * back + np.array([0.0, 0.0, 1.6])
+            set_camera_view(eye.tolist(), (p_b + 1.5 * back + np.array([0, 0, 0.2])).tolist(), camera_prim_path=cam_path)
+            if t >= cam["next_t"]:
+                img = cam_ann.get_data()
+                if img is not None and getattr(img, "size", 0):
+                    Image.fromarray(np.asarray(img)[..., :3]).save(args.video / f"frame_{cam['n']:05d}.png")
+                    cam["n"] += 1
+                cam["next_t"] += 1.0 / 30.0
         if traj is not None:
             j = traj.index(t)
             gt_t.append(t)
@@ -531,7 +588,10 @@ def main() -> None:
         np.savetxt(args.out / "commands.txt", np.array(cmd_log), fmt="%.4f", header="t vx vy wz")
         res.update(
             policy=str(args.policy), policy_speed=args.policy_speed, path_planned_m=follower.length,
-            path_progress_m=follower.s, path_completed=bool(follower.done), fell=fell, stuck=stuck,
+            follower_turn=[args.turn_speed, args.turn_rate], follower_min_speed=args.min_speed,
+            follower_lookahead=args.lookahead, follower_max_yaw_rate=args.max_yaw_rate,
+            root_hard_diameter=args.root_hard_diameter, reversal_room=args.reversal_room, shortcut_m=args.shortcut,
+            shrub_clearance=args.shrub_clearance, path_progress_m=follower.s, path_completed=bool(follower.done), fell=fell, stuck=stuck,
             travelled_m=travelled, duration_s=float(gt_t[-1] - args.stamp_offset),
             imu_rate_hz=imu_rate, fast_lio_imu_cov=noise.fast_lio_cov(imu_rate),
             imu_noise=None if args.no_imu_noise else {k_: v for k_, v in vars(noise).items() if k_ != "rng"},
@@ -549,6 +609,10 @@ def main() -> None:
             stamp_offset_s=args.stamp_offset,
             gait_scale=args.gait_scale,
         )
+    if args.log_gait and args.policy and len(gait_log) > 1:
+        args.log_gait.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(args.log_gait, data=np.array(gait_log[1:]), joint_names=np.array(robot.joint_names),
+                 foot_names=np.array(gait_log[0][1]))  # fmt: skip
     name = f"sensors_{tag}{'_noros' if args.no_ros else ''}.json"
     (args.out / name).write_text(json.dumps(res, indent=2))
     print("[sensors_ros] RESULT " + json.dumps(res))

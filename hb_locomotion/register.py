@@ -12,6 +12,9 @@ TASKS = {
     # stepping reward also active for pure turn commands (turn-in-place fix)
     "HB-Velocity-FlatTurn-HB50-v0": (f"{_ENV}:HB50FlatTurnEnvCfg", f"{_AGENT}:HB50FlatTurnPPORunnerCfg"),
     "HB-Velocity-ForestTurn-HB50-v0": (f"{_ENV}:HB50ForestTurnEnvCfg", f"{_AGENT}:HB50ForestTurnPPORunnerCfg"),
+    # gait shaping: trot reward, air-time balance, joint deviation (the forest-turn policy walked on three legs)
+    "HB-Velocity-ForestGait-HB50-v0": (f"{_ENV}:HB50ForestGaitEnvCfg", f"{_AGENT}:HB50ForestGaitPPORunnerCfg"),
+    "HB-Velocity-ForestGait-HB50-Play-v0": (f"{_ENV}:HB50ForestGaitEnvCfg_PLAY", f"{_AGENT}:HB50ForestGaitPPORunnerCfg"),
 }
 
 

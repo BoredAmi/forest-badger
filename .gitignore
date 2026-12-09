@@ -5,6 +5,7 @@ __pycache__/
 
 # generated data — never commit point clouds or bags
 experiments/results/
+experiments/media_work/
 *.npy
 *.bag
 *.db3

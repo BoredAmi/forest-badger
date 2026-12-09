@@ -130,3 +130,23 @@ def test_stem_noise_estimate_tracks_scan_noise_and_widens_the_band():
         st = run_inventory(cloud, replace(strict, band_from_cloud=auto))
         rec[auto] = inventory_metrics(gxy, gd, np.array([[s.x, s.y] for s in st]).reshape(-1, 2), np.array([s.dbh for s in st]))["recall"]
     assert rec[True] > rec[False] + 0.1
+
+
+def test_resolution_floor_drops_a_noise_blob_but_keeps_a_resolved_stem():
+    from forest_inventory import InventoryConfig
+
+    rng = np.random.default_rng(0)
+    z = rng.uniform(0.0, 3.0, 4000)
+    ground = np.c_[rng.uniform(-3, 3, (3000, 2)), np.zeros(3000)]
+    blob = np.c_[rng.normal([0.0, 0.0], 0.03, (2000, 2)), z[:2000]]  # a twig-thin stem under 3 cm noise
+    th = rng.uniform(0, 2 * np.pi, 2000)
+    ring = np.c_[2.0 + 0.15 * np.cos(th), 0.15 * np.sin(th), z[2000:]]  # DBH 30 cm
+    ring[:, :2] += rng.normal(0, 0.03, (2000, 2))
+    pts = np.r_[ground, blob, ring]
+    cfg = InventoryConfig(ransac_thresh=0.03, max_rmse=0.03, r_min=0.02)
+    dbh = sorted(s.dbh for s in run_inventory(pts, cfg))
+    assert len(dbh) == 2 and dbh[0] < 0.10  # the blob passes as a ~7 cm stem
+    from dataclasses import replace
+
+    dbh = [s.dbh for s in run_inventory(pts, replace(cfg, min_radius_noise_k=1.5))]
+    assert len(dbh) == 1 and abs(dbh[0] - 0.30) < 0.03

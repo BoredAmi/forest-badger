@@ -77,3 +77,60 @@ def test_imu_noise_matches_datasheet_densities(traj):
     g, a = nm.apply(np.zeros((200000, 3)), np.zeros((200000, 3)), rate)
     assert np.std(g) == pytest.approx(nm.gyro_nd * np.sqrt(rate), rel=0.02)
     assert np.std(a) == pytest.approx(nm.acc_nd * np.sqrt(rate), rel=0.02)
+
+
+def test_path_keeps_clear_of_saplings_and_low_crowns():
+    from forestgen import ForestConfig, generate_forest
+
+    f = generate_forest(ForestConfig(seed=1, density_per_ha=300, saplings_per_ha=2000, branches_per_tree=2))
+    cfg = PathConfig()
+    p = plan_path(f, cfg)
+    for sp in f.saplings:
+        d = np.hypot(p[:, 0] - sp.x, p[:, 1] - sp.y).min()
+        need = sp.diameter / 2 + cfg.sapling_clearance
+        if sp.crown_radius > 0 and sp.crown_base < cfg.sapling_crown_below:
+            need = max(need, sp.crown_radius + 0.25)
+        assert d >= need - cfg.cell, (d, need)
+
+
+def test_shrubs_are_passable_by_default_and_avoided_when_asked(forest):
+    def inside(cfg):
+        p = plan_path(forest, cfg)
+        return min(np.hypot(p[:, 0] - sh.x, p[:, 1] - sh.y).min() - sh.radius - cfg.shrub_clearance for sh in forest.shrubs)
+
+    assert forest.shrubs
+    assert inside(PathConfig(lane_spacing=8.0, shrub_clearance=0.25)) >= -PathConfig().cell
+    assert inside(PathConfig(lane_spacing=8.0)) < 1.0  # default: shrubs do not shape the path
+
+
+def test_thick_roots_become_obstacles_when_asked():
+    f = generate_forest(ForestConfig(seed=1, size_x=30, size_y=30, density_per_ha=600))
+    trees = {t.tree_id: t for t in f.trees}
+    cfg = PathConfig(root_hard_diameter=0.12)
+    p = plan_path(f, cfg)
+    for r in f.roots:
+        if r.diameter <= 0.12:
+            continue
+        t = trees[r.tree_id]
+        az = np.deg2rad(r.azimuth_deg)
+        a = np.array([t.x, t.y])
+        b = a + (0.5 * t.dbh + r.length) * np.array([np.cos(az), np.sin(az)])
+        s = np.clip((p - a) @ (b - a) / np.dot(b - a, b - a), 0.0, 1.0)
+        d = np.linalg.norm(p - (a + s[:, None] * (b - a)), axis=1).min()
+        assert d >= r.diameter / 2 + cfg.root_hard_clearance - cfg.cell, (d, r.diameter)
+
+
+def test_reversal_trim_and_shortcut_keep_path_free_and_remove_the_hairpin():
+    from hb_sim.carrier import _shortcut, _trim_reversals
+
+    occ = np.zeros((60, 40), bool)
+    occ[20:40, 0:25] = True  # a wall with a corridor beside it
+    # out along y = 30 to x = 50, back to x = 30, then up: a hairpin at (50, 30)
+    path = [(x, 30) for x in range(10, 51)] + [(x, 30) for x in range(49, 29, -1)] + [(30, y) for y in range(31, 38)]
+    dist = np.full(occ.shape, 5.0)
+    dist[45:, :] = 0.5  # no room to turn near the tip
+    trimmed = _trim_reversals(path, dist, room=2.0)
+    assert max(x for x, _ in trimmed) < 50 and len(trimmed) < len(path)
+    smooth = _shortcut(occ, path, 20)
+    assert all(not occ[int(round(x)), int(round(y))] for x, y in smooth)
+    assert smooth[0] == path[0] and smooth[-1] == path[-1]

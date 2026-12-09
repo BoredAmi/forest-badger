@@ -67,6 +67,12 @@ class InventoryConfig:
     # carries more than the sensor's noise (a stem seen on two passes shows two offset arcs), so a band set from
     # the sensor spec rejects most stems there (Isaac FAST-LIO2 map, local inlier gate 0.7: recall 0.08).
     band_from_cloud: bool = False
+    # Resolution floor (0 = off, the default). A blob that is not a ring (a stem thinner than the noise, a twig)
+    # blurred by noise sigma fits a circle of radius ~1.25 sigma (the Rayleigh mean) with every point an inlier,
+    # so a fitted radius below min_radius_noise_k * band cannot be told from a blob: r_min is raised to it. On the
+    # cluttered Isaac FAST-LIO2 map (band 2.9 cm) 42 of the 64 false positives were 1-4 cm saplings fitted as
+    # 6-9 cm stems.
+    min_radius_noise_k: float = 0.0
     seed: int = 0
 
 
@@ -95,6 +101,8 @@ def run_inventory(points: np.ndarray, cfg: InventoryConfig | None = None, dtm: D
             cfg = replace(cfg, band_from_cloud=False, ransac_thresh=max(cfg.ransac_thresh, band),
                           inlier_local_margin=max(cfg.inlier_local_margin, band) if cfg.inlier_local_margin > 0 else 0.0,
                           max_rmse=max(cfg.max_rmse, band))  # fmt: skip
+    if cfg.min_radius_noise_k > 0:
+        cfg = replace(cfg, r_min=max(cfg.r_min, cfg.min_radius_noise_k * cfg.ransac_thresh))
     in_slice = (hag >= cfg.slice_low) & (hag <= cfg.slice_high)
     if cfg.min_verticality > 0 and in_slice.sum() > cfg.vert_k:
         band = pts[(hag >= cfg.slice_low - cfg.vert_band) & (hag <= cfg.slice_high + cfg.vert_band)]
