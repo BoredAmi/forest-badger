@@ -7,11 +7,17 @@ name = "hb-forest-inventory"
 version = "0.1.0"
 description = "Forest inventory with a simulated MAB Honey Badger quadruped: procedural forests, LiDAR mapping, DBH estimation and evaluation against ground truth."
 requires-python = ">=3.10"
+license = { text = "MIT" }
+readme = "README.md"
+keywords = ["forest inventory", "lidar", "legged robot", "isaac sim", "dbh", "slam"]
 dependencies = [
     "numpy>=1.23",
     "scipy>=1.9",
     "scikit-learn>=1.1",
 ]
+
+[project.urls]
+Repository = "https://github.com/BoredAmi/forest-badger"
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]

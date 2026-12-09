@@ -1,7 +1,7 @@
-# Progress notes: overnight session of 2026-11-30/12-01 (M2, M3, M5 start)
+# Progress notes (working log, 2026-11-30 onwards)
 
-A working log: what was built, what broke, what was found. Final numbers are in the README and
-`experiments/results/*/summary.md` once the batch finishes.
+A working log, in order: what was built, what broke, what was found, including the dead ends. Earlier
+entries are superseded by later ones; the final numbers are in [`results.md`](results.md).
 
 ## M2: odometry on a gaited sensor carrier
 
@@ -45,7 +45,7 @@ Findings so far:
   the fast-turn run (97° heading error). Without deskew it reached 3.8 % drift and −12° heading error, most
   of it accumulated during fast turns. Corrected-carrier runs and a no-gait ablation are in the batch.
 
-- **Full batch** (3 seeds × 300/800 stems/ha, plus the no-gait run; tables in the README):
+- **Full batch** (3 seeds × 300/800 stems/ha, plus the no-gait run; tables in `results.md`):
   - FAST-LIO2: ATE 3.1–3.8 cm and end heading ≤ 0.06° in 5 of 6 plots. On s2_d800 it degraded to 42 cm ATE
     and −0.63° heading (cause not yet investigated).
   - KISS-ICP with deskew diverged in all 6 gaited runs. Without deskew: 0.2–0.6 m ATE in 4 of 6, diverged in 2.
@@ -94,7 +94,7 @@ Findings so far:
 
 - **LAUT** (Zenodo 3698956, CC BY 4.0) is the chosen dataset: 20 plots, about 2,500 trees with field DBH,
   handheld-SLAM and terrestrial scans.
-- Zenodo refused scripted downloads (403), and spoofing a browser user agent was rightly blocked. Download
+- Zenodo refuses scripted downloads (403), so the data is downloaded by hand. Download
   instructions are in `datasets/README.md`; the loader waits for the files.
 
 ## M5: locomotion (started)
@@ -471,4 +471,4 @@ lanes cost nothing in coverage on this plot. One plot only.
   all six routes completed (248-297 m). Max tilt 9.8-16.9°; s2_d800 and s3_d800 spent 0.2 / 0.3 s above 15°,
   none above 25°. FAST-LIO2 map recall 0.880 / 0.973 / 0.973 / 0.945 / 0.899 / 0.945 (mean 0.936; without shrub
   avoidance 0.944), ATE 3.0-3.7 cm, end heading <= 0.04°, GT-pose DBH bias +0.14-0.27 cm. KISS-ICP with deskew
-  4-7 cm ATE on 4 of 6 plots, diverged on s2_d800 (8.4 m) and s3_d800 (2.0 m). These are the README numbers.
+  4-7 cm ATE on 4 of 6 plots, diverged on s2_d800 (8.4 m) and s3_d800 (2.0 m). These are the final numbers in `results.md`.

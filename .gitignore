@@ -28,3 +28,6 @@ logs/
 
 # Hydra run logs (Isaac Lab train/play)
 outputs/
+
+# editor settings
+.vscode/
